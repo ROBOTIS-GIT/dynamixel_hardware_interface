@@ -222,9 +222,10 @@ private:
   // indirect inform for sync read
   std::map<uint8_t /*id*/, IndirectInfo> indirect_info_read_;
 
-  // write item (sync or bulk) variable
+  // Ordinary sync/bulk writes and TableSync mirror writes are grouped separately.
   bool write_type_;
   std::vector<RWItemList> write_data_list_;
+  std::vector<RWItemList> table_sync_write_data_list_;
 
   // sync write
   dynamixel::GroupSyncWrite * group_sync_write_ = nullptr;

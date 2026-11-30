@@ -244,8 +244,7 @@ DxlError Dynamixel::SetupPort(const std::string & port_name, const std::string &
     return DxlError::OPEN_PORT_FAIL;
   }
 
-  read_data_list_.clear();
-  write_data_list_.clear();
+  RWDataReset();
   return DxlError::OK;
 }
 
@@ -364,8 +363,7 @@ DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
     }
   }
 
-  read_data_list_.clear();
-  write_data_list_.clear();
+  RWDataReset();
   return DxlError::OK;
 }
 
@@ -397,6 +395,7 @@ void Dynamixel::RWDataReset()
 {
   read_data_list_.clear();
   write_data_list_.clear();
+  table_sync_write_data_list_.clear();
   table_sync_write_groups_.clear();
 }
 
@@ -546,7 +545,12 @@ DxlError Dynamixel::SetDxlWriteItems(
     item_sizes.push_back(ITEM_SIZE);
   }
 
-  for (auto & existing_item : write_data_list_) {
+  // Select the path per communication ID: AI Worker shares a bus between hands and other motors.
+  auto & write_items = dxl_info_.CheckDxlControlItem(
+    comm_id, comm_id, "SyncTable 1 Write Data 1") ?
+    table_sync_write_data_list_ : write_data_list_;
+
+  for (auto & existing_item : write_items) {
     if (existing_item.comm_id == comm_id) {
       existing_item.id_arr.insert(existing_item.id_arr.end(), item_ids.begin(), item_ids.end());
       existing_item.item_name.insert(
@@ -574,7 +578,7 @@ DxlError Dynamixel::SetDxlWriteItems(
   write_item.item_size = std::move(item_sizes);
   write_item.item_data_ptr_vec = std::move(data_vec_ptr);
 
-  write_data_list_.push_back(write_item);
+  write_items.push_back(write_item);
 
   return DxlError::OK;
 }
@@ -582,16 +586,22 @@ DxlError Dynamixel::SetDxlWriteItems(
 DxlError Dynamixel::SetMultiDxlWrite()
 {
   table_sync_write_groups_.clear();
-  // HX5-D20 feedback needs 185 indirect slots; its 80 command bytes must use the mirrors directly.
-  if (!write_data_list_.empty() &&
-    std::all_of(
-      write_data_list_.begin(), write_data_list_.end(),
-      [this](const RWItemList & items) {
-        return dxl_info_.CheckDxlControlItem(
-          items.comm_id, items.comm_id, "SyncTable 1 Write Data 1");
-      }))
-  {
-    return SetTableSyncWriteItemAndHandler();
+  delete group_sync_write_;
+  group_sync_write_ = nullptr;
+  delete group_bulk_write_;
+  group_bulk_write_ = nullptr;
+  indirect_info_write_.clear();
+  direct_info_write_.clear();
+
+  // HX5 feedback and commands cannot both fit in the controller's indirect slots.
+  if (!table_sync_write_data_list_.empty()) {
+    DxlError result = SetTableSyncWriteItemAndHandler();
+    if (result != DxlError::OK) {
+      return result;
+    }
+  }
+  if (write_data_list_.empty()) {
+    return DxlError::OK;
   }
 
   write_type_ = checkWriteType();
@@ -1063,19 +1073,20 @@ DxlError Dynamixel::ReadMultiDxlData(double period_ms)
 
 DxlError Dynamixel::WriteMultiDxlData()
 {
-  if (write_data_list_.empty()) {
-    return DxlError::OK;
-  }
-
+  DxlError result = DxlError::OK;
   if (!table_sync_write_groups_.empty()) {
-    return SetDxlValueToTableSyncWrite();
+    result = SetDxlValueToTableSyncWrite();
   }
 
-  if (write_type_ == SYNC) {
-    return SetDxlValueToSyncWrite();
-  } else {
-    return SetDxlValueToBulkWrite();
+  // Attempt both paths each cycle, retaining the first communication error.
+  if (!write_data_list_.empty()) {
+    DxlError regular_result = write_type_ == SYNC ?
+      SetDxlValueToSyncWrite() : SetDxlValueToBulkWrite();
+    if (result == DxlError::OK) {
+      result = regular_result;
+    }
   }
+  return result;
 }
 
 bool Dynamixel::checkReadType()
@@ -2003,7 +2014,7 @@ DxlError Dynamixel::AddIndirectRead(
 
 DxlError Dynamixel::SetTableSyncWriteItemAndHandler()
 {
-  for (const auto & items : write_data_list_) {
+  for (const auto & items : table_sync_write_data_list_) {
     std::vector<std::pair<uint16_t, size_t>> order;
     for (size_t i = 0; i < items.item_addr.size(); ++i) {
       order.emplace_back(items.item_addr[i], i);
