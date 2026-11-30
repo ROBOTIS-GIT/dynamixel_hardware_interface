@@ -1,0 +1,17 @@
+[unit info]
+Data Name	value	unit	Sign Type	Offset
+Present Position	2	rad	unsigned	0
+Goal Position	2	rad	unsigned	0
+
+[control table]
+Address	Size	Data Name
+6	1	Firmware Version
+38	1	Hardware Error Status
+100	1	A
+101	1	B
+102	1	Present Position
+103	1	Goal Position
+40	2	Indirect Address Read
+60	1	Indirect Data Read
+70	2	Indirect Address Write
+80	1	Indirect Data Write

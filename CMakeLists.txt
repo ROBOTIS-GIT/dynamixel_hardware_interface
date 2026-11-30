@@ -91,6 +91,31 @@ install(
 )
 
 if(BUILD_TESTING)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(ament_cmake_gtest REQUIRED)
+    find_package(ament_index_cpp REQUIRED)
+    ament_add_gtest(test_dhi_contract
+      test/test_dhi_contract.cpp
+      test/test_initialization.cpp
+      test/test_protocol.cpp
+      test/test_lifecycle.cpp
+      test/test_services.cpp
+      test/tx_failure.cpp
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test"
+      TIMEOUT 90)
+    target_compile_features(test_dhi_contract PRIVATE cxx_std_17)
+    target_link_libraries(test_dhi_contract ament_index_cpp::ament_index_cpp pluginlib::pluginlib
+      ${hardware_interface_TARGETS} ${dynamixel_interfaces_TARGETS} ${std_srvs_TARGETS}
+      rclcpp::rclcpp ${CMAKE_DL_LIBS})
+    add_dependencies(test_dhi_contract ${PROJECT_NAME})
+
+    ament_add_gtest(test_model_files test/test_model_files.cpp
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test")
+    target_compile_features(test_model_files PRIVATE cxx_std_17)
+    target_link_libraries(test_model_files ${PROJECT_NAME} ament_index_cpp::ament_index_cpp
+      ${CMAKE_DL_LIBS})
+  endif()
+
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
 endif()
