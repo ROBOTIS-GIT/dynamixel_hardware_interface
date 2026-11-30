@@ -293,6 +293,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
         hardware_interface::HW_IF_VELOCITY != it.name &&
         hardware_interface::HW_IF_ACCELERATION != it.name &&
         hardware_interface::HW_IF_EFFORT != it.name &&
+        HW_IF_TEMPERATURE != it.name &&
         HW_IF_HARDWARE_STATE != it.name &&
         HW_IF_TORQUE_ENABLE != it.name)
       {

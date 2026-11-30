@@ -20,6 +20,7 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <algorithm>
 #include <functional>
 #include <thread>
 #include <chrono>
@@ -47,6 +48,7 @@ Dynamixel::Dynamixel(const char * path)
 Dynamixel::~Dynamixel()
 {
   fprintf(stderr, "Dynamixel destructor start\n");
+  table_sync_write_groups_.clear();
   if (group_sync_read_) {
     delete group_sync_read_;
     group_sync_read_ = nullptr;
@@ -395,6 +397,7 @@ void Dynamixel::RWDataReset()
 {
   read_data_list_.clear();
   write_data_list_.clear();
+  table_sync_write_groups_.clear();
 }
 
 DxlError Dynamixel::SetDxlReadItems(
@@ -578,6 +581,19 @@ DxlError Dynamixel::SetDxlWriteItems(
 
 DxlError Dynamixel::SetMultiDxlWrite()
 {
+  table_sync_write_groups_.clear();
+  // HX5-D20 feedback needs 185 indirect slots; its 80 command bytes must use the mirrors directly.
+  if (!write_data_list_.empty() &&
+    std::all_of(
+      write_data_list_.begin(), write_data_list_.end(),
+      [this](const RWItemList & items) {
+        return dxl_info_.CheckDxlControlItem(
+          items.comm_id, items.comm_id, "Table Sync Write");
+      }))
+  {
+    return SetTableSyncWriteItemAndHandler();
+  }
+
   write_type_ = checkWriteType();
 
   fprintf(stderr, "Dynamixel Write Type : %s\n", write_type_ ? "bulk write" : "sync write");
@@ -1049,6 +1065,10 @@ DxlError Dynamixel::WriteMultiDxlData()
 {
   if (write_data_list_.empty()) {
     return DxlError::OK;
+  }
+
+  if (!table_sync_write_groups_.empty()) {
+    return SetDxlValueToTableSyncWrite();
   }
 
   if (write_type_ == SYNC) {
@@ -1979,6 +1999,105 @@ DxlError Dynamixel::AddIndirectRead(
   } else {
     return DxlError::CANNOT_FIND_CONTROL_ITEM;
   }
+}
+
+DxlError Dynamixel::SetTableSyncWriteItemAndHandler()
+{
+  for (const auto & items : write_data_list_) {
+    std::vector<std::pair<uint16_t, size_t>> order;
+    for (size_t i = 0; i < items.item_addr.size(); ++i) {
+      order.emplace_back(items.item_addr[i], i);
+    }
+    std::sort(order.begin(), order.end());
+
+    RWItemList range;
+    range.comm_id = items.comm_id;
+    uint16_t start = 0;
+    uint16_t end = 0;
+    auto add_range = [this, &range, &start, &end]() {
+        if (range.item_addr.empty()) {
+          return;
+        }
+        auto key = std::make_pair(start, static_cast<uint16_t>(end - start));
+        auto & group = table_sync_write_groups_[key];
+        if (!group.handler) {
+          group.handler = std::make_unique<dynamixel::GroupSyncWrite>(
+            port_handler_, packet_handler_, key.first, key.second);
+        }
+        group.items.push_back(std::move(range));
+        range = RWItemList();
+      };
+
+    for (const auto & entry : order) {
+      size_t i = entry.second;
+      uint16_t address = entry.first;
+      if ((!range.item_addr.empty() && address < end) ||
+        items.item_size[i] == 0 || items.item_size[i] > 4)
+      {
+        table_sync_write_groups_.clear();
+        return DxlError::SET_SYNC_WRITE_FAIL;
+      }
+      if (range.item_addr.empty() || address != end) {
+        add_range();
+        range.comm_id = items.comm_id;
+        start = address;
+      }
+      range.id_arr.push_back(items.id_arr[i]);
+      range.item_name.push_back(items.item_name[i]);
+      range.item_addr.push_back(address);
+      range.item_size.push_back(items.item_size[i]);
+      range.item_data_ptr_vec.push_back(items.item_data_ptr_vec[i]);
+      end = address + items.item_size[i];
+      if (end - start > 255) {
+        table_sync_write_groups_.clear();
+        return DxlError::SET_SYNC_WRITE_FAIL;
+      }
+    }
+    add_range();
+  }
+  return DxlError::OK;
+}
+
+DxlError Dynamixel::SetDxlValueToTableSyncWrite()
+{
+  for (auto & entry : table_sync_write_groups_) {
+    auto & group = entry.second;
+    group.handler->clearParam();
+    for (const auto & items : group.items) {
+      std::vector<uint8_t> buffer(entry.first.second, 0);
+      for (size_t i = 0; i < items.item_name.size(); ++i) {
+        const auto & name = items.item_name[i];
+        uint8_t id = items.id_arr[i];
+        uint8_t size = items.item_size[i];
+        double value = *items.item_data_ptr_vec[i];
+        double unit;
+        bool is_signed;
+        uint32_t raw;
+        if (dxl_info_.GetDxlUnitValue(items.comm_id, id, name, unit) &&
+          dxl_info_.GetDxlSignType(items.comm_id, id, name, is_signed))
+        {
+          raw = ConvertUnitValueToRawValue(items.comm_id, id, name, value, size, is_signed);
+        } else if (name == "Goal Position") {
+          raw = static_cast<uint32_t>(dxl_info_.ConvertRadianToValue(items.comm_id, id, value));
+        } else {
+          raw = static_cast<uint32_t>(value);
+        }
+        uint8_t offset = static_cast<uint8_t>(items.item_addr[i] - entry.first.first);
+        WriteValueToBuffer(buffer.data(), offset, raw, size);
+      }
+      if (!group.handler->addParam(items.comm_id, buffer.data())) {
+        group.handler->clearParam();
+        return DxlError::SYNC_WRITE_FAIL;
+      }
+    }
+    int result = group.handler->txPacket();
+    group.handler->clearParam();
+    if (result != COMM_SUCCESS) {
+      fprintf(stderr, "%s\n", packet_handler_->getTxRxResult(result));
+      return DxlError::SYNC_WRITE_FAIL;
+    }
+  }
+  return DxlError::OK;
 }
 
 DxlError Dynamixel::SetSyncWriteItemAndHandler()

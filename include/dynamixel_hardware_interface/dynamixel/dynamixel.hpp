@@ -236,6 +236,14 @@ private:
   // direct inform for bulk write
   std::map<uint8_t /*id*/, IndirectInfo> direct_info_write_;
 
+  // TableSync mirror writes use separate contiguous ranges, leaving indirect slots for feedback.
+  struct TableSyncWriteGroup
+  {
+    std::unique_ptr<dynamixel::GroupSyncWrite> handler;
+    std::vector<RWItemList> items;
+  };
+  std::map<std::pair<uint16_t, uint16_t>, TableSyncWriteGroup> table_sync_write_groups_;
+
 public:
   explicit Dynamixel(const char * path);
   ~Dynamixel();
@@ -363,6 +371,8 @@ private:
   DxlError SetSyncWriteItemAndHandler();
   DxlError SetSyncWriteHandler(std::vector<uint8_t> id_arr);
   DxlError SetDxlValueToSyncWrite();
+  DxlError SetTableSyncWriteItemAndHandler();
+  DxlError SetDxlValueToTableSyncWrite();
 
   // BulkWrite
   DxlError SetBulkWriteItemAndHandler();

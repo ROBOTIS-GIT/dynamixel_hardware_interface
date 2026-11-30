@@ -55,6 +55,7 @@ namespace dynamixel_hardware_interface
  */
 constexpr char HW_IF_HARDWARE_STATE[] = "hardware_state";
 constexpr char HW_IF_TORQUE_ENABLE[] = "torque_enable";
+constexpr char HW_IF_TEMPERATURE[] = "temperature";
 
 /**
  * @brief Struct for handling variable types associated with Dynamixel components.
@@ -394,7 +395,8 @@ inline const std::unordered_map<std::string, std::vector<std::string>> dxl_to_ro
 inline const std::unordered_map<std::string, std::vector<std::string>> ros2_to_dxl_state_map = {
   {hardware_interface::HW_IF_POSITION, {"Present Position"}},
   {hardware_interface::HW_IF_VELOCITY, {"Present Velocity"}},
-  {hardware_interface::HW_IF_EFFORT, {"Present Current", "Present Load"}}
+  {hardware_interface::HW_IF_EFFORT, {"Present Current", "Present Load"}},
+  {HW_IF_TEMPERATURE, {"Present Temperature"}}
 };
 
 }  // namespace dynamixel_hardware_interface

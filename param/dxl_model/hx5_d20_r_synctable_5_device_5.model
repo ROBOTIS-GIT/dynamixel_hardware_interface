@@ -13,13 +13,13 @@ Present Pressure 10	1.0	raw	unsigned	0.0
 
 [control table]
 Address	Size	Data Name
-1894	1	Present Pressure 1
-1895	1	Present Pressure 2
-1896	1	Present Pressure 3
-1897	1	Present Pressure 4
-1898	1	Present Pressure 5
-1899	1	Present Pressure 6
-1900	1	Present Pressure 7
-1901	1	Present Pressure 8
-1902	1	Present Pressure 9
-1903	1	Present Pressure 10
+1898	1	Present Pressure 1
+1899	1	Present Pressure 2
+1900	1	Present Pressure 3
+1901	1	Present Pressure 4
+1902	1	Present Pressure 5
+1903	1	Present Pressure 6
+1904	1	Present Pressure 7
+1905	1	Present Pressure 8
+1906	1	Present Pressure 9
+1907	1	Present Pressure 10
