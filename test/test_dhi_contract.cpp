@@ -89,7 +89,8 @@ TEST_F(DhiContract, MissingModelCatalogExitsWithCode255)
 {
   info.hardware_parameters["dynamixel_model_folder"] += "/missing";
   ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-  EXPECT_EXIT(initialize(), ::testing::ExitedWithCode(255), "CANNOT FIND DXL MODEL LIST");
+  EXPECT_EXIT(
+    initialize_in_exit_test(), ::testing::ExitedWithCode(255), "CANNOT FIND DXL MODEL LIST");
 }
 
 TEST_F(DhiContract, SecondQueuedWriteFailureReplaysFirstWriteOnNextCycle)

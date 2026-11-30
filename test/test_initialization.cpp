@@ -102,7 +102,8 @@ TEST_F(DhiContract, GpioWithoutAnIdTerminatesInitializationWithExitCode255)
   gpio.parameters["type"] = "dxl";
   info.gpios = {gpio};
   ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-  EXPECT_EXIT(initialize(), ::testing::ExitedWithCode(255), "ID is not found");
+  EXPECT_EXIT(
+    initialize_in_exit_test(), ::testing::ExitedWithCode(255), "ID is not found");
 }
 
 TEST_F(DhiContract, GpioWithoutATypeTerminatesInitializationWithExitCode255)
@@ -111,14 +112,16 @@ TEST_F(DhiContract, GpioWithoutATypeTerminatesInitializationWithExitCode255)
   gpio.parameters["ID"] = "1";
   info.gpios = {gpio};
   ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-  EXPECT_EXIT(initialize(), ::testing::ExitedWithCode(255), "type is not found");
+  EXPECT_EXIT(
+    initialize_in_exit_test(), ::testing::ExitedWithCode(255), "type is not found");
 }
 
 TEST_F(DhiContract, GpioWithAnUnknownTypeTerminatesInitializationWithExitCode255)
 {
   info.gpios = {device(component("axis", {}), "unrecognized", 1, 1, 1)};
   ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-  EXPECT_EXIT(initialize(), ::testing::ExitedWithCode(255), "Invalid DXL / Sensor type");
+  EXPECT_EXIT(
+    initialize_in_exit_test(), ::testing::ExitedWithCode(255), "Invalid DXL / Sensor type");
 }
 
 TEST_F(DhiContract, UnlistedVirtualModelWithNoControlItemsStillInitializes)

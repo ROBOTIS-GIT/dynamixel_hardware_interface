@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -100,6 +101,19 @@ protected:
     hardware_interface::HardwareComponentInterfaceParams params;
     params.hardware_info = info;
     return plugin->on_init(params);
+  }
+
+  void initialize_in_exit_test()
+  {
+    // Each threadsafe death test re-execs in a fresh child. std::exit skips
+    // fixture teardown, so release its nodes before the ROS static destructors.
+    static DhiContract & child = *this;
+    ASSERT_EQ(std::atexit([] {
+        child.observer.reset();
+        child.plugin.reset();
+        rclcpp::shutdown();
+        }), 0);
+    initialize();
   }
 
   return_type read(std::chrono::milliseconds period = 100ms)

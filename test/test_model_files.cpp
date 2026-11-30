@@ -155,7 +155,7 @@ TEST_F(DhiContract, ModelFolderWithoutLeadingSlashIsAppendedVerbatimAndModelList
   info.hardware_parameters["dynamixel_model_folder"] = "param/dxl_model";
   ::testing::FLAGS_gtest_death_test_style = "threadsafe";
   EXPECT_EXIT(
-    initialize(), ::testing::ExitedWithCode(255),
+    initialize_in_exit_test(), ::testing::ExitedWithCode(255),
     "dynamixel_hardware_interfaceparam/dxl_model/dynamixel[.]model");
 }
 }  // namespace dhi_test
