@@ -588,7 +588,7 @@ DxlError Dynamixel::SetMultiDxlWrite()
       write_data_list_.begin(), write_data_list_.end(),
       [this](const RWItemList & items) {
         return dxl_info_.CheckDxlControlItem(
-          items.comm_id, items.comm_id, "Table Sync Write");
+          items.comm_id, items.comm_id, "SyncTable 1 Write Data 1");
       }))
   {
     return SetTableSyncWriteItemAndHandler();
@@ -2055,6 +2055,9 @@ DxlError Dynamixel::SetTableSyncWriteItemAndHandler()
     }
     add_range();
   }
+  fprintf(
+    stderr, "TableSync mirror write handlers ready: %zu groups\n",
+    table_sync_write_groups_.size());
   return DxlError::OK;
 }
 
