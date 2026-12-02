@@ -76,6 +76,8 @@ install(DIRECTORY include/
   DESTINATION include
 )
 
+install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
+
 install(PROGRAMS
   scripts/create_udev_rules
   DESTINATION lib/${PROJECT_NAME}/
