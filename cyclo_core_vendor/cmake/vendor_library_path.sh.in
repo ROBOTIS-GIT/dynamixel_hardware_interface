@@ -1,0 +1,1 @@
+ament_prepend_unique_value @library_path@ "$AMENT_CURRENT_PREFIX/@CMAKE_INSTALL_LIBDIR@"
