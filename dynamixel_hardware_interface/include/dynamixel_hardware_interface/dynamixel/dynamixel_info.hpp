@@ -19,4 +19,11 @@
 
 #include "cyclo_core/dynamixel/dynamixel_info.hpp"
 
+namespace dynamixel_hardware_interface
+{
+using cyclo_core::ControlItem;
+using cyclo_core::DxlInfo;
+using cyclo_core::DynamixelInfo;
+}  // namespace dynamixel_hardware_interface
+
 #endif  // DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__DYNAMIXEL_INFO_HPP_

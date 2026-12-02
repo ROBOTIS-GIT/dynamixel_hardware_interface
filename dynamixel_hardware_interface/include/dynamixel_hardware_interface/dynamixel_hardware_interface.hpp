@@ -50,6 +50,12 @@
 
 namespace dynamixel_hardware_interface
 {
+using cyclo_core::HandlerVarType_;
+using cyclo_core::HandlerVarType;
+using cyclo_core::ros2_to_dxl_cmd_map;
+using cyclo_core::dxl_to_ros2_cmd_map;
+using cyclo_core::ros2_to_dxl_state_map;
+
 /**
  * @brief Constants for hardware state interface names.
  */

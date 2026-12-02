@@ -4,6 +4,8 @@
 
 The `dynamixel_hardware_interface` package provides a ros2_control plugin for DYNAMIXEL motors. It links to the separately packaged C++ library `cyclo_core` for DYNAMIXEL device configuration, communication and joint mapping. The ROS distribution of cyclo_core uses the packaged DYNAMIXEL SDK. The plugin uses the message and service types in [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces).
 
+C++ consumers can keep their existing DHI includes and type names. Rebuild binaries
+that link the moved DYNAMIXEL types so they resolve the symbols in `cyclo_core`.
 
 ## 2. **Prerequisites**
 
