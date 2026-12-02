@@ -285,7 +285,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
 
   hdl_joint_states_.clear();
   for (const hardware_interface::ComponentInfo & joint : info_.joints) {
-    HandlerVarType temp_state;
+    HandlerVarType temp_state{};
     temp_state.name = joint.name;
 
     for (auto it : joint.state_interfaces) {
@@ -308,7 +308,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
 
   hdl_joint_commands_.clear();
   for (const hardware_interface::ComponentInfo & joint : info_.joints) {
-    HandlerVarType temp_cmd;
+    HandlerVarType temp_cmd{};
     temp_cmd.name = joint.name;
 
     for (auto it : joint.command_interfaces) {
@@ -338,7 +338,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
 
   hdl_sensor_states_.clear();
   for (const hardware_interface::ComponentInfo & sensor : info_.sensors) {
-    HandlerVarType temp_state;
+    HandlerVarType temp_state{};
     temp_state.name = sensor.name;
 
     for (auto it : sensor.state_interfaces) {

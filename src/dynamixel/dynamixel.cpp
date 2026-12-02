@@ -750,7 +750,7 @@ DxlError Dynamixel::WriteItem(
 
 DxlError Dynamixel::InsertWriteItemBuf(uint8_t id, std::string item_name, uint32_t data)
 {
-  RWItemBufInfo item;
+  RWItemBufInfo item{};
 
   item.comm_id = id;
   item.id = id;
@@ -894,7 +894,7 @@ DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name,
 
 DxlError Dynamixel::InsertReadItemBuf(uint8_t id, std::string item_name)
 {
-  RWItemBufInfo item;
+  RWItemBufInfo item{};
 
   uint8_t comm_id = id;
   item.comm_id = comm_id;
