@@ -66,4 +66,4 @@ jobs:
         with:
           target-ros2-distro: ${{ matrix.ros_distribution }}
           vcs-repo-file-url: "https://raw.githubusercontent.com/ROBOTIS-GIT/dynamixel_hardware_interface/main/dynamixel_hardware_interface_ci.repos"
-          package-name: dynamixel_hardware_interface
+          package-name: cyclo_core_vendor dynamixel_hardware_interface

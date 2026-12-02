@@ -1,11 +1,11 @@
 ################################################################################
 # Set minimum required version of cmake, project name and compile options
 ################################################################################
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.14)
 project(dynamixel_hardware_interface)
 
 if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 14)
+  set(CMAKE_CXX_STANDARD 17)
 endif()
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -22,7 +22,8 @@ find_package(rclcpp_lifecycle REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(realtime_tools REQUIRED)
 
-find_package(dynamixel_sdk REQUIRED)
+find_package(ament_index_cpp REQUIRED)
+find_package(cyclo_core_vendor REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(dynamixel_interfaces REQUIRED)
 
@@ -33,8 +34,6 @@ add_library(
   ${PROJECT_NAME}
   SHARED
   src/dynamixel_hardware_interface.cpp
-  src/dynamixel/dynamixel_info.cpp
-  src/dynamixel/dynamixel.cpp
 )
 
 target_include_directories(
@@ -42,7 +41,6 @@ target_include_directories(
   PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
-  ${dynamixel_sdk_INCLUDE_DIRS}
   ${hardware_interface_INCLUDE_DIRS}
   ${realtime_tools_INCLUDE_DIRS}
   ${rclcpp_lifecycle_INCLUDE_DIRS}
@@ -54,7 +52,8 @@ target_link_libraries(${PROJECT_NAME}
   pluginlib::pluginlib
   rclcpp::rclcpp
   rclcpp_lifecycle::rclcpp_lifecycle
-  ${dynamixel_sdk_LIBRARIES}
+  ament_index_cpp::ament_index_cpp
+  cyclo_core::cyclo_core
   ${std_srvs_TARGETS}
   ${dynamixel_interfaces_TARGETS}
   ${realtime_tools_TARGETS}
@@ -87,15 +86,24 @@ install(DIRECTORY scripts
   DESTINATION share/${PROJECT_NAME}/
 )
 
-install(
-  DIRECTORY param
-  DESTINATION share/${PROJECT_NAME}
-)
+# Keep the original package-relative paths for robot descriptions and model tools.
+# Individual links leave the directory available for user-supplied models.
+set(legacy_model_dir "share/${PROJECT_NAME}/param/dxl_model")
+file(GLOB models CONFIGURE_DEPENDS RELATIVE "${cyclo_core_MODEL_DIR}" "${cyclo_core_MODEL_DIR}/*.model")
+get_filename_component(core_share "${cyclo_core_MODEL_DIR}/../.." ABSOLUTE)
+set(legacy_script_dir "share/${PROJECT_NAME}/scripts")
+# If vendor and plugin share a prefix, they relocate together with --prefix.
+# Otherwise the dependency remains in its own installed prefix.
+file(RELATIVE_PATH core_share_dir "${CMAKE_INSTALL_PREFIX}" "${core_share}")
+if(core_share_dir MATCHES "^\\.\\.(/|$)")
+  set(core_share_dir "${core_share}")
+endif()
+configure_file(cmake/install_legacy_links.cmake.in install_legacy_links.cmake @ONLY)
+install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/install_legacy_links.cmake")
 
 if(BUILD_TESTING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(ament_cmake_gtest REQUIRED)
-    find_package(ament_index_cpp REQUIRED)
     ament_add_gtest(test_dhi_contract
       test/test_dhi_contract.cpp
       test/test_initialization.cpp
@@ -136,7 +144,10 @@ ament_export_dependencies(
   rclcpp_lifecycle
   hardware_interface
   pluginlib
-  dynamixel_sdk
+  ament_index_cpp
+  cyclo_core_vendor
+  realtime_tools
+  std_srvs
   dynamixel_interfaces
 )
 

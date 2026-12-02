@@ -1,0 +1,19 @@
+get_filename_component(core_share "@core_share_dir@" ABSOLUTE BASE_DIR "${CMAKE_INSTALL_PREFIX}")
+
+# DESTDIR stages the new links only. Their targets describe the final installation.
+macro(install_legacy_links directory source)
+  set(link_dir "${CMAKE_INSTALL_PREFIX}/${directory}")
+  file(RELATIVE_PATH relative_root "${link_dir}" "${source}")
+  file(MAKE_DIRECTORY "$ENV{DESTDIR}${link_dir}")
+  foreach(name IN ITEMS ${ARGN})
+    file(CREATE_LINK "${relative_root}/${name}" "$ENV{DESTDIR}${link_dir}/${name}" SYMBOLIC)
+    list(APPEND CMAKE_INSTALL_MANIFEST_FILES "${link_dir}/${name}")
+  endforeach()
+endmacro()
+
+install_legacy_links("@legacy_model_dir@" "${core_share}/param/dxl_model" @models@)
+install_legacy_links("@legacy_script_dir@" "${core_share}/scripts"
+  check_model_file_formatting.py
+  cluster_model_files.py
+  hx_synctable_model_generator.py
+  xml_to_model_parser.py)

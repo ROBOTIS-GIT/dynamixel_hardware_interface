@@ -2,7 +2,7 @@
 
 ## **1. Introduction**
 
-ROS 2 package providing a hardware interface for controlling [Dynamixel](https://www.dynamixel.com/) motors via the [ros2_control framework](https://github.com/ros-controls/ros2_control). This repository includes the **dynamixel_hardware_interface plugin** for seamless integration with ROS 2 control, along with the [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces) package containing custom message definitions used by the interface
+The `dynamixel_hardware_interface` package provides a ros2_control plugin for DYNAMIXEL motors. The `cyclo_core_vendor` package in the same repository builds the ROS-independent cyclo_core library and its standalone DYNAMIXEL SDK from pinned source archives. The plugin uses the message and service types in [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces).
 
 
 ## 2. **Prerequisites**
@@ -22,7 +22,6 @@ This package currently supports ROS 2 Humble, Jazzy, Rolling. Ensure that ROS 2 
 
    ```bash
    cd ~/${WORKSPACE}/src
-   git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/DynamixelSDK.git
    git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_hardware_interface.git
    git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_interfaces.git
    ```
@@ -31,7 +30,7 @@ This package currently supports ROS 2 Humble, Jazzy, Rolling. Ensure that ROS 2 
 
    ```bash
    cd ~/${WORKSPACE}
-   colcon build
+   colcon build --packages-up-to dynamixel_hardware_interface
    ```
 
 3. Source your workspace:

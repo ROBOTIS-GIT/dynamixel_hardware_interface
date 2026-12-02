@@ -21,7 +21,6 @@
 #include <string>
 #include <vector>
 #include <map>
-#include <unordered_map>
 #include <functional>
 #include <utility>
 
@@ -34,6 +33,7 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 
+#include "cyclo_core/device_configuration.hpp"
 #include "dynamixel_hardware_interface/visibility_control.h"
 #include "dynamixel_hardware_interface/dynamixel/dynamixel.hpp"
 
@@ -55,18 +55,6 @@ namespace dynamixel_hardware_interface
  */
 constexpr char HW_IF_HARDWARE_STATE[] = "hardware_state";
 constexpr char HW_IF_TORQUE_ENABLE[] = "torque_enable";
-
-/**
- * @brief Struct for handling variable types associated with Dynamixel components.
- */
-typedef struct HandlerVarType_
-{
-  uint8_t id;                                /**< ID of the Dynamixel component. */
-  uint8_t comm_id;                           /**< ID of the Dynamixel to be communicated. */
-  std::string name;                          /**< Name of the component. */
-  std::vector<std::string> interface_name_vec; /**< Vector of interface names. */
-  std::vector<std::shared_ptr<double>> value_ptr_vec; /**< Vector interface values. */
-} HandlerVarType;
 
 /**
  * @brief Enum for Dynamixel status.
@@ -180,11 +168,9 @@ private:
   ///// dxl error
   DxlStatus dxl_status_;
   DxlError dxl_comm_err_;
-  std::map<uint8_t /*id*/, uint8_t /*err*/> dxl_hw_err_;
   std::map<uint8_t /*id*/, uint8_t /*error code*/> dxl_error_code_;
   DxlTorqueStatus dxl_torque_status_;
   std::map<std::pair<uint8_t /*comm_id*/, uint8_t /*id*/>, bool /*enable*/> dxl_torque_state_;
-  std::vector<std::pair<uint8_t, uint8_t>> torque_enabled_comm_id_id_;
   double err_timeout_ms_;
   rclcpp::Duration read_error_duration_{0, 0};
   rclcpp::Duration write_error_duration_{0, 0};
@@ -198,8 +184,7 @@ private:
   double prismatic_max_{0.0};
   double revolute_min_{0.0};
   double revolute_max_{0.0};
-  double conversion_slope_{0.0};
-  double conversion_intercept_{0.0};
+  cyclo_core::GripperCalibration gripper_calibration_;
 
   /**
    * @brief Starts the hardware interface.
@@ -229,54 +214,17 @@ private:
   ///// dxl variable
   std::string port_name_;
   std::string baud_rate_;
-  std::vector<std::pair<uint8_t, uint8_t>> dxl_comm_id_id_;
-  std::vector<std::pair<uint8_t, uint8_t>> virtual_dxl_comm_id_id_;
+  std::vector<cyclo_core::DeviceInfo> devices_;
+  cyclo_core::DeviceConfiguration device_configuration_;
 
-  std::vector<std::pair<uint8_t, uint8_t>> sensor_comm_id_id_;
-  std::map<uint8_t /*id*/, std::string /*interface_name*/> sensor_item_;
-
-  std::vector<std::pair<uint8_t, uint8_t>> controller_comm_id_id_;
-  std::map<uint8_t /*id*/, std::string /*interface_name*/> controller_item_;
-
-  ///// handler variable
-  std::vector<HandlerVarType> hdl_trans_states_;
-  std::vector<HandlerVarType> hdl_trans_commands_;
   std::vector<HandlerVarType> hdl_joint_states_;
   std::vector<HandlerVarType> hdl_joint_commands_;
-
-  ///// handler sensor variable
-  std::vector<HandlerVarType> hdl_gpio_sensor_states_;
   std::vector<HandlerVarType> hdl_sensor_states_;
-
-  ///// handler controller variable
-  std::vector<HandlerVarType> hdl_gpio_controller_states_;
-  std::vector<HandlerVarType> hdl_gpio_controller_commands_;
-
-  bool is_set_hdl_{false};
 
   // joint <-> transmission matrix
   size_t num_of_joints_;
   size_t num_of_transmissions_;
-  std::vector<std::vector<double>> transmission_to_joint_matrix_;
-  std::vector<std::vector<double>> joint_to_transmission_matrix_;
-
-  /**
-   * @brief Helper function to initialize items
-   * @return True if initialization was successful, false otherwise.
-   */
-  bool InitItem(const hardware_interface::ComponentInfo & gpio);
-
-  /**
-   * @brief Initializes the read items for Dynamixel.
-   * @return True if initialization was successful, false otherwise.
-   */
-  bool InitDxlReadItems();
-
-  /**
-   * @brief Initializes the write items for Dynamixel.
-   * @return True if initialization was successful, false otherwise.
-   */
-  bool InitDxlWriteItems();
+  cyclo_core::Transmission transmission_;
 
   /**
    * @brief Reads sensor data.
@@ -344,10 +292,6 @@ private:
 
   void initRevoluteToPrismaticParam();
 
-  double revoluteToPrismatic(double revolute_value);
-
-  double prismaticToRevolute(double prismatic_value);
-
   /**
    * @brief Get a formatted error summary for a specific Dynamixel ID
    * @param id The Dynamixel ID
@@ -361,40 +305,8 @@ private:
    */
   std::string getAllErrorSummaries() const;
 
-  void MapInterfaces(
-    size_t outer_size,
-    size_t inner_size,
-    std::vector<HandlerVarType> & outer_handlers,
-    std::vector<HandlerVarType> & inner_handlers,
-    const std::vector<std::vector<double>> & matrix,
-    const std::unordered_map<std::string, std::vector<std::string>> & iface_map,
-    const std::string & conversion_iface = "",
-    const std::string & conversion_name = "",
-    std::function<double(double)> conversion = nullptr);
-
   // Move dxl_comm_ to the end for safe destruction order
   std::shared_ptr<Dynamixel> dxl_comm_;
-};
-
-// Conversion maps between ROS2 and Dynamixel interface names
-inline const std::unordered_map<std::string, std::vector<std::string>> ros2_to_dxl_cmd_map = {
-  {hardware_interface::HW_IF_POSITION, {"Goal Position"}},
-  {hardware_interface::HW_IF_VELOCITY, {"Goal Velocity"}},
-  {hardware_interface::HW_IF_EFFORT, {"Goal Current"}}
-};
-
-// Mapping for Dynamixel command interface names to ROS2 state interface names
-inline const std::unordered_map<std::string, std::vector<std::string>> dxl_to_ros2_cmd_map = {
-  {"Goal Position", {hardware_interface::HW_IF_POSITION}},
-  {"Goal Velocity", {hardware_interface::HW_IF_VELOCITY}},
-  {"Goal Current", {hardware_interface::HW_IF_EFFORT}}
-};
-
-// Mapping for ROS2 state interface names to Dynamixel state interface names
-inline const std::unordered_map<std::string, std::vector<std::string>> ros2_to_dxl_state_map = {
-  {hardware_interface::HW_IF_POSITION, {"Present Position"}},
-  {hardware_interface::HW_IF_VELOCITY, {"Present Velocity"}},
-  {hardware_interface::HW_IF_EFFORT, {"Present Current", "Present Load"}}
 };
 
 }  // namespace dynamixel_hardware_interface
