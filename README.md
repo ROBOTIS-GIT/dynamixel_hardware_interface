@@ -2,7 +2,7 @@
 
 ## **1. Introduction**
 
-The `dynamixel_hardware_interface` package provides a ros2_control plugin for DYNAMIXEL motors. The `cyclo_core_vendor` package in the same repository builds the ROS-independent cyclo_core library and its standalone DYNAMIXEL SDK from pinned source archives. The plugin uses the message and service types in [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces).
+The `dynamixel_hardware_interface` package provides a ros2_control plugin for DYNAMIXEL motors. It links to the separately packaged C++ library `cyclo_core` for DYNAMIXEL device configuration, communication and joint mapping. The ROS distribution of cyclo_core uses the packaged DYNAMIXEL SDK. The plugin uses the message and service types in [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces).
 
 
 ## 2. **Prerequisites**
@@ -26,10 +26,14 @@ This package currently supports ROS 2 Humble, Jazzy, Rolling. Ensure that ROS 2 
    git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_interfaces.git
    ```
 
-2. Build the package:
+2. Install dependencies and build the package. For Jazzy and Lyrical, CI expects
+   the released `cyclo_core` binary to be available through rosdep for each
+   distribution. For local development before a binary is available, place a
+   matching checkout of `cyclo_core` in the workspace's `src` directory.
 
    ```bash
    cd ~/${WORKSPACE}
+   rosdep install --from-paths src --ignore-src -y --rosdistro "${ROS_DISTRO}"
    colcon build --packages-up-to dynamixel_hardware_interface
    ```
 

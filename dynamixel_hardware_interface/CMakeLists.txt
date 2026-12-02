@@ -23,7 +23,7 @@ find_package(pluginlib REQUIRED)
 find_package(realtime_tools REQUIRED)
 
 find_package(ament_index_cpp REQUIRED)
-find_package(cyclo_core_vendor REQUIRED)
+find_package(cyclo_core 0.1.0 CONFIG REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(dynamixel_interfaces REQUIRED)
 
@@ -92,7 +92,7 @@ set(legacy_model_dir "share/${PROJECT_NAME}/param/dxl_model")
 file(GLOB models CONFIGURE_DEPENDS RELATIVE "${cyclo_core_MODEL_DIR}" "${cyclo_core_MODEL_DIR}/*.model")
 get_filename_component(core_share "${cyclo_core_MODEL_DIR}/../.." ABSOLUTE)
 set(legacy_script_dir "share/${PROJECT_NAME}/scripts")
-# If vendor and plugin share a prefix, they relocate together with --prefix.
+# If core and plugin share a prefix, they relocate together with --prefix.
 # Otherwise the dependency remains in its own installed prefix.
 file(RELATIVE_PATH core_share_dir "${CMAKE_INSTALL_PREFIX}" "${core_share}")
 if(core_share_dir MATCHES "^\\.\\.(/|$)")
@@ -145,7 +145,7 @@ ament_export_dependencies(
   hardware_interface
   pluginlib
   ament_index_cpp
-  cyclo_core_vendor
+  cyclo_core
   realtime_tools
   std_srvs
   dynamixel_interfaces

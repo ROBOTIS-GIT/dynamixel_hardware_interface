@@ -21,7 +21,7 @@
   <depend>pluginlib</depend>
   <depend>realtime_tools</depend>
   <depend>ament_index_cpp</depend>
-  <depend>cyclo_core_vendor</depend>
+  <depend version_gte="0.1.0">cyclo_core</depend>
   <depend>std_srvs</depend>
   <depend>dynamixel_interfaces</depend>
 
