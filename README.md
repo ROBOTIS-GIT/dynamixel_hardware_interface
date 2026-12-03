@@ -2,8 +2,10 @@
 
 ## **1. Introduction**
 
-ROS 2 package providing a hardware interface for controlling [Dynamixel](https://www.dynamixel.com/) motors via the [ros2_control framework](https://github.com/ros-controls/ros2_control). This repository includes the **dynamixel_hardware_interface plugin** for seamless integration with ROS 2 control, along with the [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces) package containing custom message definitions used by the interface
+The `dynamixel_hardware_interface` package provides a ros2_control plugin for DYNAMIXEL motors. It links to the separately packaged C++ library `cyclo_core` for DYNAMIXEL device configuration, communication and joint mapping. The ROS distribution of cyclo_core uses the packaged DYNAMIXEL SDK. The plugin uses the message and service types in [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces).
 
+C++ consumers can keep their existing DHI includes and type names. Rebuild binaries
+that link the moved DYNAMIXEL types so they resolve the symbols in `cyclo_core`.
 
 ## 2. **Prerequisites**
 
@@ -22,16 +24,19 @@ This package currently supports ROS 2 Humble, Jazzy, Rolling. Ensure that ROS 2 
 
    ```bash
    cd ~/${WORKSPACE}/src
-   git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/DynamixelSDK.git
    git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_hardware_interface.git
    git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_interfaces.git
    ```
 
-2. Build the package:
+2. Install dependencies and build the package. For Jazzy and Lyrical, CI expects
+   the released `cyclo_core` binary to be available through rosdep for each
+   distribution. For local development before a binary is available, place a
+   matching checkout of `cyclo_core` in the workspace's `src` directory.
 
    ```bash
    cd ~/${WORKSPACE}
-   colcon build
+   rosdep install --from-paths src --ignore-src -y --rosdistro "${ROS_DISTRO}"
+   colcon build --packages-up-to dynamixel_hardware_interface
    ```
 
 3. Source your workspace:
