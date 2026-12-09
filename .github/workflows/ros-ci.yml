@@ -18,15 +18,10 @@ jobs:
       matrix:
         ros_distribution:
           - jazzy
-          - lyrical
         include:
           # ROS 2 Jazzy Jalisco
           - docker_image: ubuntu:noble
             ros_distribution: jazzy
-            ros_version: 2
-          # ROS 2 Lyrical
-          - docker_image: ubuntu:resolute
-            ros_distribution: lyrical
             ros_version: 2
     container:
       image: ${{ matrix.docker_image }}
