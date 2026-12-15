@@ -2,6 +2,11 @@
 Changelog for package dynamixel_hardware_interface
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.5.5 (2026-12-15)
+------------------
+* Fixed a memory leak in Sync Write and Bulk Write by using fixed-size local buffers
+* Contributors: Hyungyu Kim
+
 1.5.4 (2026-12-08)
 ------------------
 * Added support for HX5-D20 rev3 tactile sensor
