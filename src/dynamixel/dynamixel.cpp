@@ -16,6 +16,7 @@
 
 #include "dynamixel_hardware_interface/dynamixel/dynamixel.hpp"
 
+#include <limits>
 #include <queue>
 #include <vector>
 #include <string>
@@ -26,6 +27,8 @@
 
 namespace dynamixel_hardware_interface
 {
+
+constexpr size_t kMaxWriteSize = std::numeric_limits<decltype(IndirectInfo::size)>::max();
 
 Dynamixel::Dynamixel(const char * path)
 : port_handler_(nullptr),
@@ -2063,7 +2066,7 @@ DxlError Dynamixel::SetDxlValueToSyncWrite()
 {
   for (auto it_write_data : write_data_list_) {
     uint8_t comm_id = it_write_data.comm_id;
-    uint8_t * param_write_value = new uint8_t[indirect_info_write_[comm_id].size];
+    uint8_t param_write_value[kMaxWriteSize]{};
     uint8_t added_byte = 0;
 
     for (uint16_t item_index = 0; item_index < indirect_info_write_[comm_id].cnt; item_index++) {
@@ -2264,13 +2267,11 @@ DxlError Dynamixel::SetDxlValueToBulkWrite()
 {
   for (auto it_write_data : write_data_list_) {
     uint8_t comm_id = it_write_data.comm_id;
-    uint8_t * param_write_value;
+    uint8_t param_write_value[kMaxWriteSize]{};
     uint8_t added_byte = 0;
 
     // Check if this is a direct write
     if (direct_info_write_.find(comm_id) != direct_info_write_.end()) {
-      param_write_value = new uint8_t[direct_info_write_[comm_id].size];
-
       for (uint16_t item_index = 0; item_index < direct_info_write_[comm_id].cnt; item_index++) {
         double data = *it_write_data.item_data_ptr_vec.at(item_index);
         uint8_t ID = comm_id;
@@ -2313,8 +2314,6 @@ DxlError Dynamixel::SetDxlValueToBulkWrite()
       }
     } else {
       // Handle indirect write
-      param_write_value = new uint8_t[indirect_info_write_[comm_id].size];
-
       for (uint16_t item_index = 0; item_index < indirect_info_write_[comm_id].cnt; item_index++) {
         double data = *it_write_data.item_data_ptr_vec.at(item_index);
         uint8_t ID = it_write_data.id_arr.at(item_index);
