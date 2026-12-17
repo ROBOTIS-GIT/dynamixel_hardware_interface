@@ -14,8 +14,7 @@
 //
 // Author: Wonho Yun
 
-#ifndef DYNAMIXEL_HARDWARE_INTERFACE__RECOVERY_GATE_HPP_
-#define DYNAMIXEL_HARDWARE_INTERFACE__RECOVERY_GATE_HPP_
+#pragma once
 #include <atomic>
 #include <memory>
 #include <string>
@@ -48,4 +47,3 @@ private:
   std::thread worker_;
 };
 }  // namespace dynamixel_hardware_interface
-#endif  // DYNAMIXEL_HARDWARE_INTERFACE__RECOVERY_GATE_HPP_

@@ -25,31 +25,17 @@
 #include <algorithm>
 #include <stdexcept>
 #include <sstream>
-#include <cstdlib>
+#include <cstddef>
 #include <future>
 #include <new>
 #include <mutex>
+#include "allocation_counter.hpp"
 #include "dynamixel_hardware_interface/dynamixel_hardware_interface.hpp"
 #include "hardware_interface/hardware_component.hpp"
 #include "hardware_interface/loaned_command_interface.hpp"
 
-// Count C++ allocations on the calling thread only.
-namespace
-{
-thread_local bool count_allocations = false;
-thread_local std::size_t allocation_count = 0;
-}
-[[gnu::noinline]] void * operator new(std::size_t size)
-{
-  if (count_allocations) {++allocation_count;}
-  if (auto * memory = std::malloc(size ? size : 1)) {return memory;}
-  throw std::bad_alloc();
-}
-[[gnu::noinline]] void * operator new[](std::size_t size) {return ::operator new(size);}
-[[gnu::noinline]] void operator delete(void * memory) noexcept {std::free(memory);}
-[[gnu::noinline]] void operator delete[](void * memory) noexcept {std::free(memory);}
-[[gnu::noinline]] void operator delete(void * memory, std::size_t) noexcept {std::free(memory);}
-[[gnu::noinline]] void operator delete[](void * memory, std::size_t) noexcept {std::free(memory);}
+using dynamixel_hardware_interface::test::allocation_count;
+using dynamixel_hardware_interface::test::count_allocations;
 
 namespace dhi = dynamixel_hardware_interface;
 using Callback = hardware_interface::CallbackReturn;
@@ -112,7 +98,7 @@ public:
   }
 
 private:
-  int master_, slave_;
+  int master_{-1}, slave_{-1};
   std::thread worker_;
   std::atomic<bool> stop_{false};
   const bool joint_model_;
@@ -154,8 +140,9 @@ private:
       while (buffer.size() >= 10) {
         const size_t length = 7 + buffer[5] + (buffer[6] << 8);
         if (buffer.size() < length) {break;}
-        std::vector<uint8_t> p(buffer.begin(), buffer.begin() + length);
-        buffer.erase(buffer.begin(), buffer.begin() + length);
+        const auto end = buffer.begin() + static_cast<std::ptrdiff_t>(length);
+        std::vector<uint8_t> p(buffer.begin(), end);
+        buffer.erase(buffer.begin(), end);
         ++packets;
         if (absent) {continue;}
         const uint8_t instruction = p[7];
@@ -474,9 +461,9 @@ void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false
   EXPECT_EQ(motor.torque_on, 1u);
   if (startup) {
     EXPECT_TRUE(motor.startup_before_on);
-    EXPECT_EQ(commands[1]->get_optional().value(), 0.0);
-    EXPECT_EQ(commands[2]->get_optional().value(), 0.0);
-    EXPECT_EQ(commands[3]->get_optional().value(), 0.0);
+    EXPECT_EQ(commands[1]->get_optional(), 0.0);
+    EXPECT_EQ(commands[2]->get_optional(), 0.0);
+    EXPECT_EQ(commands[3]->get_optional(), 0.0);
   } else {
     EXPECT_TRUE(motor.neutral_before_on);
   }
@@ -486,9 +473,9 @@ void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false
   }
   ASSERT_EQ(hardware.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.001)),
     hardware_interface::return_type::OK);
-  EXPECT_EQ(commands[1]->get_optional().value(), startup ? 100.0 : 0.0);
-  EXPECT_EQ(commands[2]->get_optional().value(), startup ? 100.0 : 0.0);
-  EXPECT_EQ(commands[3]->get_optional().value(), startup ? 100.0 : 3.0);
+  EXPECT_EQ(commands[1]->get_optional(), startup ? 100.0 : 0.0);
+  EXPECT_EQ(commands[2]->get_optional(), startup ? 100.0 : 0.0);
+  EXPECT_EQ(commands[3]->get_optional(), startup ? 100.0 : 3.0);
   permit.transmit = false;
   std::this_thread::sleep_for(std::chrono::milliseconds(350));
   EXPECT_EQ(hardware.write(rclcpp::Time(0), rclcpp::Duration::from_seconds(.001)),
@@ -605,9 +592,13 @@ TEST(RecoveryLifecycle, ReconfigurePreservesExportedHandlesAndNeverArms)
   for (unsigned i = 1; i <= 2; ++i) {
     motor.position = 2048 + i * 100;
     ASSERT_EQ(hardware.on_configure(unconfigured), Callback::SUCCESS);
-    EXPECT_NEAR(states[0]->get_optional().value(), i * 100 * 0.0015339807878856412, 1e-6);
-    EXPECT_EQ(states[1]->get_optional().value(), 0.0);
-    EXPECT_EQ(commands[0]->get_optional().value(), 0.0);
+    const auto position = states[0]->get_optional();
+    if (!position) {
+      FAIL() << "Missing position after reconfiguration";
+    }
+    EXPECT_NEAR(*position, i * 100 * 0.0015339807878856412, 1e-6);
+    EXPECT_EQ(states[1]->get_optional(), 0.0);
+    EXPECT_EQ(commands[0]->get_optional(), 0.0);
   }
   const auto packets = motor.packets.load();
   EXPECT_EQ(hardware.read(rclcpp::Time(0), rclcpp::Duration::from_seconds(.001)),
@@ -878,7 +869,8 @@ TEST_F(RuntimeState, ContendedHandleKeepsItsSampleUntilTheNextRead)
   const rclcpp_lifecycle::State state(2, "inactive");
   ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
   const auto period = rclcpp::Duration::from_seconds(.001);
-  const double old_position = states[0]->get_optional().value();
+  const auto old_position = states[0]->get_optional();
+  ASSERT_TRUE(old_position.has_value());
   motor.position = 2300;
   ASSERT_EQ(hardware.write(rclcpp::Time(0), period), hardware_interface::return_type::OK);
   std::shared_lock<std::shared_mutex> lock(states[0]->get_mutex());
@@ -888,10 +880,12 @@ TEST_F(RuntimeState, ContendedHandleKeepsItsSampleUntilTheNextRead)
   lock.unlock();
   EXPECT_EQ(read_status, std::future_status::ready);
   EXPECT_EQ(read.get(), hardware_interface::return_type::OK);
-  EXPECT_EQ(states[0]->get_optional().value(), old_position);
+  EXPECT_EQ(states[0]->get_optional(), old_position);
   ASSERT_EQ(hardware.write(rclcpp::Time(0), period), hardware_interface::return_type::OK);
   ASSERT_EQ(hardware.read(rclcpp::Time(0), period), hardware_interface::return_type::OK);
-  EXPECT_NE(states[0]->get_optional().value(), old_position);
+  const auto fresh_position = states[0]->get_optional();
+  ASSERT_TRUE(fresh_position.has_value());
+  EXPECT_NE(fresh_position, old_position);
   EXPECT_EQ(hardware.on_deactivate(state), Callback::SUCCESS);
 }
 
@@ -1057,7 +1051,7 @@ TEST(JointOptimizedRecovery, PersistentSilenceNeverProducesSuccessfulSample)
   EXPECT_EQ(sent, 5u);  // Slots 1, 2, 8, 14 and 20.
   EXPECT_EQ(skipped, 15u);
   std::cout << "JOINT_SILENCE slots=20 tx=" << sent << " failed=" << failed
-            << " skipped=" << skipped << " fresh=" << fresh << std::endl;
+            << " skipped=" << skipped << " fresh=" << fresh << '\n';
 }
 
 TEST(JointOptimizedPolicy, BusyPortDoesNotConsumeAnOpportunity)
@@ -1099,7 +1093,7 @@ TEST(JointOptimizedPolicy, SkipsPreserveDiagnosisAndFreshSampleAge)
   dhi::diagnostics::HealthChannel health(1);
   health.bind(0, nullptr, nullptr, true);
   health.read(0, true, 1, true, COMM_SUCCESS);
-  health.write(0, 2, true, COMM_SUCCESS);
+  health.write({0, true, COMM_SUCCESS}, 2);
   health.read(dhi::SYNC_READ_FAIL, false, 3, true, COMM_RX_CORRUPT);
   for (int i = 0; i < 5; ++i) {
     health.readWithoutTransfer(4 + i);
@@ -1190,7 +1184,7 @@ TEST(JointOptimizedPolicy, FiveEligibleWritesAtRegularAndIrregularIntervals)
         std::cout << "JOINT_OPPORTUNITIES sixth_scheduled_us=" << offsets.back()
                   << " sixth_tx_return_us="
                   << std::chrono::duration<double, std::micro>(elapsed).count()
-                  << " withheld=5" << std::endl;
+                  << " withheld=5" << '\n';
       }
       ASSERT_NO_FATAL_FAILURE(other.good(200 + i));
     }
@@ -1256,7 +1250,7 @@ std::vector<std::string> finishHoldLogCapture()
   for (std::string line; std::getline(lines, line); ) {
     if (line.find("Optimized 0x32 recovery hold:") != std::string::npos) {
       warnings.push_back(line);
-      std::cout << line << std::endl;
+      std::cout << line << '\n';
     }
   }
   return warnings;
@@ -1444,8 +1438,6 @@ TEST(JointOptimizedWarnings, ProducerIsAllocationFreeAndBusySlotsDoNotGenerateIn
   EXPECT_EQ(counts.rearms, 0u);
 }
 
-namespace
-{
 class CommandHandoff : public testing::TestWithParam<bool>
 {
 protected:
@@ -1598,7 +1590,7 @@ public:
               << " wrapper_ok=" << (result == Result::OK)
               << " tx=" << motor.optimized_writes.load() - before
               << " active=" << (component->get_lifecycle_id() == Lifecycle::PRIMARY_STATE_ACTIVE)
-              << std::endl;
+              << '\n';
   }
 
   MotorEmulator motor{true};
@@ -1629,18 +1621,21 @@ TEST_P(CommandHandoff, OneBusyCommandSkipsWholeFrameAndReprimesRead)
   EXPECT_EQ(motor.lastOptimizedCommand(), last_payload);
   ASSERT_EQ(component->get_lifecycle_id(), Lifecycle::PRIMARY_STATE_ACTIVE);
 
-  const double last_sample = position_state->get_optional().value();
+  const auto last_sample = position_state->get_optional();
+  ASSERT_TRUE(last_sample.has_value());
   motor.position = 2800;
   ASSERT_TRUE(commands[0]->set_value(2.0));
   ASSERT_TRUE(commands[1]->set_value(6.0));
   ASSERT_EQ(cycle(), Result::OK);
   ASSERT_TRUE(waitForWrites(before + 1));
-  EXPECT_EQ(position_state->get_optional().value(), last_sample);
+  EXPECT_EQ(position_state->get_optional(), last_sample);
   EXPECT_EQ(motor.lastOptimizedCommand(), (std::vector<uint8_t>{200, 0, 60, 0}));
   logCycle("reprimes_with_latest", Result::OK, before);
   ASSERT_EQ(cycle(), Result::OK);
   ASSERT_TRUE(waitForWrites(before + 2));
-  EXPECT_NE(position_state->get_optional().value(), last_sample);
+  const auto fresh_position = position_state->get_optional();
+  ASSERT_TRUE(fresh_position.has_value());
+  EXPECT_NE(fresh_position, last_sample);
   logCycle("fresh_state_resumed", Result::OK, before);
 }
 
@@ -1742,11 +1737,10 @@ TEST_P(CommandHandoff, RealResponseLossReachesExistingFiveHundredMillisecondDead
   std::cout   << "COMMAND_HANDOFF response_loss diagnostics=" << GetParam()
               << " read_error_ms=500 tx_after_first_silent="
               << motor.optimized_writes.load() - first_silent
-              << std::endl;
+              << '\n';
 }
 
 INSTANTIATE_TEST_SUITE_P(WithAndWithoutDiagnostics, CommandHandoff, testing::Values(false, true));
-}  // namespace
 
 int main(int argc, char ** argv)
 {

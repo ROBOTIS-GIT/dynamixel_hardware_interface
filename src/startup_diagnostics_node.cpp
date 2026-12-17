@@ -41,7 +41,7 @@ public:
     if (timeout_ms < 1 || timeout_ms > 3600000) {
       throw std::invalid_argument("incomplete_timeout_ms must be 1..3600000");
     }
-    incomplete_timeout_ns_ = timeout_ms * 1000000;
+    incomplete_timeout_ = std::chrono::milliseconds(timeout_ms);
     publisher_ = create_publisher<Array>("/diagnostics",
       rclcpp::QoS(1).reliable().transient_local());
     timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {publishRecords();});
@@ -76,7 +76,7 @@ private:
       for (const auto & path : paths) {
         try {
           auto status = diag::replayStartupRecord(
-            diag::readStartupRecord(path), run_id_, wall_now, incomplete_timeout_ns_);
+            diag::readStartupRecord(path), run_id_, wall_now, incomplete_timeout_);
           const auto component = status.name.substr(std::string("dhi_startup/").size());
           if (path.filename() != diag::startupComponentFilename(component)) {
             throw std::runtime_error("Startup component/filename mismatch");
@@ -107,7 +107,7 @@ private:
 
   std::filesystem::path directory_;
   std::string run_id_;
-  int64_t incomplete_timeout_ns_;
+  std::chrono::nanoseconds incomplete_timeout_{};
   rclcpp::Publisher<Array>::SharedPtr publisher_;
   rclcpp::TimerBase::SharedPtr timer_;
 };

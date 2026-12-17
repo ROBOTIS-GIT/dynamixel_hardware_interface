@@ -14,8 +14,7 @@
 //
 // Author: Woojin Wie
 
-#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__REGISTER_CONVERSION_HPP_
-#define DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__REGISTER_CONVERSION_HPP_
+#pragma once
 
 #include <cstdint>
 #include <stdexcept>
@@ -48,10 +47,12 @@ struct RegisterConversion
     return result;
   }
 
-  double decode(uint32_t raw, uint8_t size) const
+  struct Width {uint8_t bytes;};
+
+  double decode(uint32_t raw, Width width) const
   {
     double value;
-    switch (size) {
+    switch (width.bytes) {
       case 1:
         value = is_signed ? static_cast<int8_t>(raw) : static_cast<uint8_t>(raw);
         break;
@@ -63,17 +64,17 @@ struct RegisterConversion
           static_cast<double>(raw);
         break;
       default:
-        throw std::runtime_error("Unsupported register width " + std::to_string(size));
+        throw std::runtime_error("Unsupported register width " + std::to_string(width.bytes));
     }
     value *= unit;
     return has_offset ? value + offset : value;
   }
 
-  uint32_t encode(double value, uint8_t size) const
+  uint32_t encode(double value, Width width) const
   {
     if (has_offset) {value -= offset;}
     value /= unit;
-    switch (size) {
+    switch (width.bytes) {
       case 1:
         if (is_signed) {return static_cast<uint32_t>(static_cast<int8_t>(value));}
         return static_cast<uint8_t>(value);
@@ -84,12 +85,10 @@ struct RegisterConversion
         if (is_signed) {return static_cast<uint32_t>(static_cast<int32_t>(value));}
         return static_cast<uint32_t>(value);
       default:
-        throw std::runtime_error("Unsupported register width " + std::to_string(size));
+        throw std::runtime_error("Unsupported register width " + std::to_string(width.bytes));
     }
   }
 };
 
 }  // namespace detail
 }  // namespace dynamixel_hardware_interface
-
-#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__REGISTER_CONVERSION_HPP_

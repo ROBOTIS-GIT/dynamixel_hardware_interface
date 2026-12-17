@@ -14,8 +14,7 @@
 //
 // Author: Wonho Yun
 
-#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__RESPONSE_EVIDENCE_HPP_
-#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__RESPONSE_EVIDENCE_HPP_
+#pragma once
 
 #include <array>
 #include <atomic>
@@ -61,9 +60,8 @@ public:
 
 private:
   static_assert(std::atomic<unsigned>::is_always_lock_free);
-  std::array<ResponseEvidence, capacity + 1> slots_{};
+  alignas(64) std::array<ResponseEvidence, capacity + 1> slots_{};
   alignas(64) std::atomic<unsigned> head_{0};
   alignas(64) std::atomic<unsigned> tail_{0};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
-#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__RESPONSE_EVIDENCE_HPP_

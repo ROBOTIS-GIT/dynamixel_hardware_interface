@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -64,9 +65,7 @@ private:
   std::map<uint16_t, std::string> model_directories_by_number_;
 
   std::string SelectModelFileByFirmwareVersion(
-    const std::string & directory,
-    const std::string & base_model_name,
-    uint8_t firmware_version);
+    const std::filesystem::path & model_path, uint8_t firmware_version);
   uint8_t ExtractFirmwareVersionFromFilename(const std::string & filename);
 
 public:
@@ -89,6 +88,8 @@ public:
 
   bool GetDxlUnitValue(uint8_t comm_id, uint8_t id, std::string data_name, double & unit_value);
   bool GetDxlSignType(uint8_t comm_id, uint8_t id, std::string data_name, bool & is_signed);
+  struct DeviceAddress {uint8_t comm_id; uint8_t id;};
+  const DxlInfo * FindDevice(DeviceAddress address) const noexcept;
   bool GetDxlUnitAndSign(
     uint8_t comm_id, uint8_t id, const std::string & data_name,
     double & unit_value, bool & is_signed) const;

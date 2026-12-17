@@ -22,6 +22,7 @@
 #include <regex>
 #include <filesystem>
 #include <sstream>
+#include <tuple>
 #include <algorithm>
 
 namespace dynamixel_hardware_interface
@@ -84,11 +85,14 @@ void DynamixelInfo::InitDxlModelInfo()
         fail();
       }
       const auto model_number = static_cast<uint16_t>(value);
-      if (!std::filesystem::is_regular_file(std::filesystem::path(directory) / relative)) {
-        throw std::runtime_error("Missing model file: " + directory + "/" + filename);
+      const auto model_path = std::filesystem::path(directory) / relative;
+      if (!std::filesystem::is_regular_file(model_path)) {
+        throw std::runtime_error("Missing model file: " + model_path.string());
       }
       if (!models.emplace(model_number, filename).second) {
-        throw std::runtime_error("Duplicate model number " + number + " in " + index);
+        std::ostringstream error;
+        error << "Duplicate model number " << number << " in " << index;
+        throw std::runtime_error(error.str());
       }
       directories.emplace(model_number, directory);
     }
@@ -113,9 +117,7 @@ void DynamixelInfo::ReadDxlModelFile(
     std::string base_model_name = it->second;
     const auto & directory = model_directories_by_number_.at(model_num);
     std::string selected_model_name = SelectModelFileByFirmwareVersion(
-      directory,
-      base_model_name,
-      firmware_version);
+      std::filesystem::path(directory) / base_model_name, firmware_version);
     path = directory + "/" + selected_model_name;
   } else {
     fprintf(stderr, "\n");
@@ -274,10 +276,10 @@ void DynamixelInfo::ReadDxlModelFile(
 }
 
 std::string DynamixelInfo::SelectModelFileByFirmwareVersion(
-  const std::string & directory,
-  const std::string & base_model_name,
-  uint8_t firmware_version)
+  const std::filesystem::path & model_path, uint8_t firmware_version)
 {
+  const auto directory = model_path.parent_path();
+  const auto base_model_name = model_path.filename().string();
   if (firmware_version == 0) {
     return base_model_name;
   }
@@ -289,15 +291,13 @@ std::string DynamixelInfo::SelectModelFileByFirmwareVersion(
   }
 
   // Firmware variants can use different control tables for the same model number.
-  const auto exact_model = base_name + "_exact_fw" + std::to_string(firmware_version) + ".model";
-  if (std::filesystem::is_regular_file(std::filesystem::path(directory) / exact_model)) {
+  auto exact_model = base_name + "_exact_fw" + std::to_string(firmware_version) + ".model";
+  if (std::filesystem::is_regular_file(directory / exact_model)) {
     return exact_model;
   }
 
   std::vector<std::string> available_firmware_versions;
-  std::string search_path = directory + "/";
-
-  DIR * dir = opendir(search_path.c_str());
+  DIR * dir = opendir(directory.c_str());
   if (dir != nullptr) {
     struct dirent * entry;
     std::string prefix = base_name + "_fw";
@@ -474,21 +474,26 @@ bool DynamixelInfo::GetDxlSignType(
   return false;
 }
 
+const DxlInfo * DynamixelInfo::FindDevice(DeviceAddress address) const noexcept
+{
+  const auto comm = dxl_info_by_comm_.find(address.comm_id);
+  if (comm == dxl_info_by_comm_.end()) {return nullptr;}
+  const auto device = comm->second.find(address.id);
+  return device == comm->second.end() ? nullptr : &device->second;
+}
+
 bool DynamixelInfo::GetDxlUnitAndSign(
   uint8_t comm_id, uint8_t id, const std::string & data_name,
   double & unit_value, bool & is_signed) const
 {
-  const auto comm = dxl_info_by_comm_.find(comm_id);
-  if (comm == dxl_info_by_comm_.end()) {return false;}
-  const auto device = comm->second.find(id);
-  if (device == comm->second.end()) {return false;}
-  const auto unit = device->second.unit_map.find(data_name);
-  const auto sign = device->second.sign_type_map.find(data_name);
-  if (unit == device->second.unit_map.end() || sign == device->second.sign_type_map.end()) {
+  const auto * device = FindDevice({comm_id, id});
+  if (!device) {return false;}
+  const auto unit = device->unit_map.find(data_name);
+  const auto sign = device->sign_type_map.find(data_name);
+  if (unit == device->unit_map.end() || sign == device->sign_type_map.end()) {
     return false;
   }
-  unit_value = unit->second;
-  is_signed = sign->second;
+  std::tie(unit_value, is_signed) = std::tie(unit->second, sign->second);
   return true;
 }
 

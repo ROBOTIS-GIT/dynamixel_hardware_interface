@@ -48,7 +48,6 @@ Dynamixel::Dynamixel(const std::vector<std::string> & model_directories)
   group_sync_read_(nullptr),
   group_bulk_read_(nullptr),
   group_fast_sync_read_(nullptr),
-  group_optimized_sync_read_(nullptr),
   group_fast_bulk_read_(nullptr),
   group_sync_write_(nullptr),
   group_bulk_write_(nullptr)
@@ -74,10 +73,7 @@ Dynamixel::~Dynamixel()
     delete group_fast_sync_read_;
     group_fast_sync_read_ = nullptr;
   }
-  if (group_optimized_sync_read_) {
-    delete group_optimized_sync_read_;
-    group_optimized_sync_read_ = nullptr;
-  }
+  group_optimized_sync_read_.reset();
   if (group_bulk_read_) {
     delete group_bulk_read_;
     group_bulk_read_ = nullptr;
@@ -482,7 +478,7 @@ DxlError Dynamixel::WriteConfiguredItemsForRecovery()
     for (size_t i = 0; i < group.item_name.size(); ++i) {
       const auto & conversion = group.conversions.at(i);
       if (!conversion.has_unit) {return DxlError::CANNOT_FIND_CONTROL_ITEM;}
-      const uint32_t raw = conversion.encode(*group.item_data_ptr_vec[i], group.item_size[i]);
+      const uint32_t raw = conversion.encode(*group.item_data_ptr_vec[i], {group.item_size[i]});
       auto result = WriteItem(group.comm_id, group.id_arr[i], group.item_name[i], raw);
       if (result != DxlError::OK) {
         fprintf(stderr, "[Recovery neutral write][ID:%u] %s: %s\n", group.id_arr[i],
@@ -1062,10 +1058,8 @@ DxlError Dynamixel::WriteMultiDxlData()
 
 uint8_t Dynamixel::GetFirmwareVersion(uint8_t comm_id, uint8_t id) const noexcept
 {
-  const auto comm = dxl_info_.dxl_info_by_comm_.find(comm_id);
-  if (comm == dxl_info_.dxl_info_by_comm_.end()) {return 0;}
-  const auto device = comm->second.find(id);
-  return device == comm->second.end() ? 0 : device->second.firmware_version;
+  const auto * device = dxl_info_.FindDevice({comm_id, id});
+  return device ? device->firmware_version : 0;
 }
 
 diagnostics::BusProtocol Dynamixel::GetBusProtocol() const noexcept
@@ -1117,10 +1111,7 @@ void Dynamixel::SetOptimizedSyncReadTiming(
   int32_t timeout_margin_usec,
   uint32_t rx_timeout_usec, uint32_t transport_usec)
 {
-  optimized_sync_read_transport_usec_ = transport_usec;
-  configured_optimized_sync_read_return_delay_usec_ = return_delay_usec;
-  optimized_sync_read_timeout_margin_usec_ = timeout_margin_usec;
-  optimized_sync_read_rx_timeout_usec_ = rx_timeout_usec;
+  optimized_timing_ = {return_delay_usec, timeout_margin_usec, rx_timeout_usec, transport_usec};
 }
 
 bool Dynamixel::checkReadType()
@@ -1358,12 +1349,12 @@ bool Dynamixel::CanUseOptimizedSyncRead(const std::vector<uint8_t> & id_arr) con
     }
   }
 
-  for (auto read_item : read_data_list_) {
+  for (const auto & read_item : read_data_list_) {
     if (std::find(id_arr.begin(), id_arr.end(), read_item.comm_id) == id_arr.end()) {
       return false;
     }
   }
-  for (auto write_item : write_data_list_) {
+  for (const auto & write_item : write_data_list_) {
     if (std::find(id_arr.begin(), id_arr.end(), write_item.comm_id) == id_arr.end()) {
       return false;
     }
@@ -1377,33 +1368,27 @@ void Dynamixel::DisableOptimizedSyncRead(diagnostics::FallbackReason reason)
   use_optimized_sync_read_protocol_ = false;
   optimized_sync_read_rx_pending_ = false;
   optimized_sync_read_permanent_ = false;
-  if (group_optimized_sync_read_) {
-    delete group_optimized_sync_read_;
-    group_optimized_sync_read_ = nullptr;
-  }
+  group_optimized_sync_read_.reset();
   if (port_handler_) {
     port_handler_->clearPort();
   }
 }
 
-void Dynamixel::UpdateOptimizedSyncReadTiming(
-  size_t id_count,
-  uint16_t read_size,
-  uint16_t write_size)
+void Dynamixel::UpdateOptimizedSyncReadTiming(size_t id_count, TransferSize bytes_per_id)
 {
   const int effective_baudrate = baudrate_bps_ > 0 ? baudrate_bps_ : 57600;
   const double usec_per_byte = 10.0 * 1000000.0 / static_cast<double>(effective_baudrate);
   optimized_sync_read_id_count_ = std::max<size_t>(1, id_count);
 
-  const size_t rx_packet_bytes = 8 + id_count * (static_cast<size_t>(read_size) + 4);
-  const size_t tx_packet_bytes = optimized_read_only_ ? 11 : 13 + id_count * write_size;
+  const size_t rx_packet_bytes = 8 + id_count * (static_cast<size_t>(bytes_per_id.read) + 4);
+  const size_t tx_packet_bytes = optimized_read_only_ ? 11 : 13 + id_count * bytes_per_id.write;
   optimized_sync_read_rx_wire_usec_ = static_cast<double>(rx_packet_bytes) * usec_per_byte;
   optimized_sync_read_tx_wire_usec_ = static_cast<double>(tx_packet_bytes) * usec_per_byte;
 
-  optimized_sync_read_return_delay_usec_ = configured_optimized_sync_read_return_delay_usec_ > 0 ?
-    configured_optimized_sync_read_return_delay_usec_ : 0;
+  optimized_sync_read_return_delay_usec_ = optimized_timing_.return_delay_usec > 0 ?
+    optimized_timing_.return_delay_usec : 0;
   optimized_sync_read_rx_timeout_ms_ =
-    static_cast<double>(optimized_sync_read_rx_timeout_usec_) / 1000.0;
+    static_cast<double>(optimized_timing_.rx_timeout_usec) / 1000.0;
 
   fprintf(
     stderr,
@@ -1412,30 +1397,30 @@ void Dynamixel::UpdateOptimizedSyncReadTiming(
     "rx_timeout_fixed=%u us\n",
     effective_baudrate, id_count, tx_packet_bytes, optimized_sync_read_tx_wire_usec_,
     rx_packet_bytes, optimized_sync_read_rx_wire_usec_, optimized_sync_read_return_delay_usec_,
-    configured_optimized_sync_read_return_delay_usec_ > 0 ? " fixed" : " dynamic bootstrap",
-    optimized_sync_read_rx_timeout_ms_, optimized_sync_read_timeout_margin_usec_,
-    optimized_sync_read_rx_timeout_usec_);
+    optimized_timing_.return_delay_usec > 0 ? " fixed" : " dynamic bootstrap",
+    optimized_sync_read_rx_timeout_ms_, optimized_timing_.timeout_margin_usec,
+    optimized_timing_.rx_timeout_usec);
 }
 
 void Dynamixel::UpdateOptimizedSyncReadCycleTiming(
   double rx_to_rx_usec,
   double rx_to_tx_usec)
 {
-  if (configured_optimized_sync_read_return_delay_usec_ > 0) {
-    optimized_sync_read_return_delay_usec_ = configured_optimized_sync_read_return_delay_usec_;
+  if (optimized_timing_.return_delay_usec > 0) {
+    optimized_sync_read_return_delay_usec_ = optimized_timing_.return_delay_usec;
   } else {
     // The measured transport time includes both wire times and excludes the requested delay.
     const double transport_usec = transportEstimate();
     const double target_effective_delay_usec =
       rx_to_rx_usec - rx_to_tx_usec - transport_usec +
-      static_cast<double>(optimized_sync_read_timeout_margin_usec_);
+      static_cast<double>(optimized_timing_.timeout_margin_usec);
     optimized_sync_read_return_delay_usec_ =
       static_cast<uint32_t>(std::max(0.0, target_effective_delay_usec));
   }
 
   // Keep the receive timeout independent of the return delay.
   optimized_sync_read_rx_timeout_ms_ =
-    static_cast<double>(optimized_sync_read_rx_timeout_usec_) / 1000.0;
+    static_cast<double>(optimized_timing_.rx_timeout_usec) / 1000.0;
 }
 
 void Dynamixel::SetOptimizedSyncReadCycleReference(
@@ -1471,21 +1456,17 @@ DxlError Dynamixel::SetOptimizedSyncReadHandler(std::vector<uint8_t> id_arr)
     write_addr = layout.indirect_data_addr;
     write_size = layout.size;
   }
-  UpdateOptimizedSyncReadTiming(id_arr.size(), read_size, write_size);
+  UpdateOptimizedSyncReadTiming(id_arr.size(), {read_size, write_size});
   auto * bridge = dynamic_cast<dynamixel::PortHandlerDynamixelHubBridge *>(port_handler_);
   timestamp_bridge_ = !optimized_read_only_ && (timing_diagnostics_ ||
-    (!optimized_sync_read_transport_usec_ && !configured_optimized_sync_read_return_delay_usec_)) &&
+    (!optimized_timing_.transport_usec && !optimized_timing_.return_delay_usec)) &&
     bridge && bridge->enableRxTimestamps() ?
     bridge : nullptr;
   transport_count_ = 0;
   learned_transport_usec_ = 0;
 
-  if (group_optimized_sync_read_) {
-    delete group_optimized_sync_read_;
-    group_optimized_sync_read_ = nullptr;
-  }
-  group_optimized_sync_read_ = new dynamixel::GroupOptimizedSyncRead(port_handler_,
-      packet_handler_);
+  group_optimized_sync_read_ = std::make_unique<dynamixel::GroupOptimizedSyncRead>(
+    port_handler_, packet_handler_);
 
   int dxl_comm_result = group_optimized_sync_read_->configureRead(
     id_arr.data(), static_cast<uint16_t>(id_arr.size()), read_addr, read_size);
@@ -1666,13 +1647,13 @@ void Dynamixel::ResetOptimizedSyncReadPipeline()
 void Dynamixel::ObserveOptimizedTransport()
 {
   const int64_t arrival_ns = timestamp_bridge_->lastReadTimestampNs();
-  const double elapsed_us = (arrival_ns - request_realtime_ns_) / 1000.0;
+  const double elapsed_us = static_cast<double>(arrival_ns - request_realtime_ns_) / 1000.0;
   const double request_age_us = std::chrono::duration<double, std::micro>(
     std::chrono::steady_clock::now() - optimized_sync_read_last_tx_time_).count();
   if (timing_diagnostics_ && elapsed_us >= 0 && elapsed_us <= request_age_us) {
     response_arrival_ns_ = request_stamp_steady_ns_ + (arrival_ns - request_realtime_ns_);
   }
-  if (optimized_sync_read_transport_usec_ || configured_optimized_sync_read_return_delay_usec_) {
+  if (optimized_timing_.transport_usec || optimized_timing_.return_delay_usec) {
     return;
   }
   const double sample = elapsed_us - optimized_sync_read_last_return_delay_usec_;
@@ -2297,7 +2278,7 @@ void Dynamixel::ProcessReadData(
       detail::RegisterConversion::resolve(dxl_info_, group.comm_id, id, name);
     auto & value = *group.item_data_ptr_vec[i];
     if (conversion.has_unit) {
-      value = conversion.decode(raw, size);
+      value = conversion.decode(raw, {size});
     } else if (name == "Present Position") {
       value = dxl_info_.ConvertValueToRadian(group.comm_id, id, static_cast<int32_t>(raw));
     } else {
@@ -2464,7 +2445,7 @@ DxlError Dynamixel::SetDxlValueToOptimizedSyncReadWrite()
     return DxlError::SYNC_WRITE_FAIL;
   }
 
-  std::array<uint8_t, UINT8_MAX> buffer;
+  std::array<uint8_t, UINT8_MAX> buffer{};
   for (const auto & group : write_data_list_) {
     const auto layout = indirect_info_write_.find(group.comm_id);
     if (layout == indirect_info_write_.end() ||
@@ -2553,7 +2534,7 @@ DxlError Dynamixel::SetDxlValueToSyncWrite()
     if (permanent || second_failure) {return optimized_result;}
   }
 
-  std::array<uint8_t, UINT8_MAX> buffer;
+  std::array<uint8_t, UINT8_MAX> buffer{};
   for (const auto & group : write_data_list_) {
     const auto & layout = indirect_info_write_.at(group.comm_id);
     if (!PackGroupWrite(group, layout, false, buffer.data()) ||
@@ -2720,7 +2701,7 @@ DxlError Dynamixel::SetBulkWriteHandler(std::vector<uint8_t> id_arr)
 
 DxlError Dynamixel::SetDxlValueToBulkWrite()
 {
-  std::array<uint8_t, UINT8_MAX> buffer;
+  std::array<uint8_t, UINT8_MAX> buffer{};
   for (const auto & group : write_data_list_) {
     const auto it = direct_info_write_.find(group.comm_id);
     const bool direct = it != direct_info_write_.end();
@@ -2820,7 +2801,7 @@ bool Dynamixel::PackGroupWrite(
     const double value = *group.item_data_ptr_vec[i];
     uint32_t raw;
     if (conversion.has_unit) {
-      raw = conversion.encode(value, size);
+      raw = conversion.encode(value, {size});
     } else if (name == "Goal Position") {
       raw = static_cast<uint32_t>(dxl_info_.ConvertRadianToValue(group.comm_id, id, value));
     } else {

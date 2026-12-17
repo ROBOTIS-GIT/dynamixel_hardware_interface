@@ -14,8 +14,7 @@
 //
 // Author: Wonho Yun
 
-#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__BUS_PROTOCOL_HPP_
-#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__BUS_PROTOCOL_HPP_
+#pragma once
 
 #include <cstdint>
 
@@ -37,5 +36,3 @@ struct BusProtocol
   FallbackReason fallback_reason{FallbackReason::None};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
-
-#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__BUS_PROTOCOL_HPP_

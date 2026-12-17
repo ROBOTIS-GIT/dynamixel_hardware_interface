@@ -205,7 +205,7 @@ private:
   dynamixel::GroupSyncRead * group_sync_read_ = nullptr;
   dynamixel::GroupBulkRead * group_bulk_read_ = nullptr;
   dynamixel::GroupFastSyncRead * group_fast_sync_read_ = nullptr;
-  dynamixel::GroupOptimizedSyncRead * group_optimized_sync_read_ = nullptr;
+  std::unique_ptr<dynamixel::GroupOptimizedSyncRead> group_optimized_sync_read_;
   dynamixel::GroupFastBulkRead * group_fast_bulk_read_ = nullptr;
 
   // Keep Fast Read after its first success. Fall back after ten initial failures.
@@ -223,7 +223,14 @@ private:
   int optimized_sync_read_fail_count_ = 0;
   int baudrate_bps_ = 0;
   size_t optimized_sync_read_id_count_ = 1;
-  uint32_t configured_optimized_sync_read_return_delay_usec_ = 0;
+  struct OptimizedTiming
+  {
+    uint32_t return_delay_usec{0};
+    int32_t timeout_margin_usec{0};
+    uint32_t rx_timeout_usec{500};
+    uint32_t transport_usec{0};
+  };
+  OptimizedTiming optimized_timing_{};
   uint32_t optimized_sync_read_return_delay_usec_ = 0;
   dynamixel::PortHandlerDynamixelHubBridge * timestamp_bridge_ = nullptr;
   bool timing_diagnostics_ = false;
@@ -234,9 +241,6 @@ private:
   size_t transport_count_ = 0;
   double learned_transport_usec_ = 0;
   void ObserveOptimizedTransport();
-  uint32_t optimized_sync_read_transport_usec_ = 0;
-  int32_t optimized_sync_read_timeout_margin_usec_ = 0;
-  uint32_t optimized_sync_read_rx_timeout_usec_ = 500;
   uint32_t configured_sync_read_rx_timeout_usec_ = 0;
   double optimized_sync_read_tx_wire_usec_ = 0.0;
   double optimized_sync_read_rx_wire_usec_ = 0.0;
@@ -346,11 +350,11 @@ public:
   uint32_t lastSentRdt() const {return optimized_sync_read_last_return_delay_usec_;}
   double transportEstimate() const
   {
-    if (optimized_sync_read_transport_usec_) {return optimized_sync_read_transport_usec_;}
+    if (optimized_timing_.transport_usec) {return optimized_timing_.transport_usec;}
     if (learned_transport_usec_ > 0) {return learned_transport_usec_;}
     return optimized_sync_read_tx_wire_usec_ + optimized_sync_read_rx_wire_usec_;
   }
-  bool transportConfigured() const {return optimized_sync_read_transport_usec_ != 0;}
+  bool transportConfigured() const {return optimized_timing_.transport_usec != 0;}
   bool transportLearned() const {return learned_transport_usec_ > 0;}
   bool DidOptimizedSyncReadReceive() const {return optimized_sync_read_rx_received_;}
   DxlError RequestOptimizedRead();
@@ -414,7 +418,12 @@ private:
   DxlError SetFastSyncReadHandler(std::vector<uint8_t> id_arr);
   DxlError SetOptimizedSyncReadHandler(std::vector<uint8_t> id_arr);
   DxlError GetDxlValueFromOptimizedSyncRead(double period_ms);
-  void UpdateOptimizedSyncReadTiming(size_t id_count, uint16_t read_size, uint16_t write_size);
+  struct TransferSize
+  {
+    uint16_t read;
+    uint16_t write;
+  };
+  void UpdateOptimizedSyncReadTiming(size_t id_count, TransferSize bytes_per_id);
   bool CanUseOptimizedSyncRead(const std::vector<uint8_t> & id_arr) const;
   void DisableOptimizedSyncRead(diagnostics::FallbackReason reason);
 

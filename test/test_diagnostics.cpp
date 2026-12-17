@@ -225,7 +225,7 @@ TEST(HealthChannel, FaultClearanceRequiresConfirmedReadNotPrimingOrCommunication
   code = 0;
   channel.read(-7, false, 1000000);
   channel.read(0, false, 2000000);
-  channel.write(0, 3000000);
+  channel.write({0}, 3000000);
   auto result = message(channel, 4000000);
   EXPECT_EQ(field(result.status[1], "fault_occurrences"), "1");
   EXPECT_EQ(field(result.status[1], "last_fault_started_age_ms"), "4");
@@ -341,7 +341,7 @@ TEST(HealthChannel, PrimingAfterFailureDoesNotClaimRecovery)
 TEST(HealthChannel, StartupFailureNamesOnlyTheAttemptedDevice)
 {
   diag::HealthChannel channel(2);
-  channel.stage(diag::Stage::DeviceInit, 201, 21, -5, 1000);
+  channel.stage({diag::Stage::DeviceInit, 201, 21, -5}, 1000);
   channel.phase(diag::Phase::Failed, 1000);
   auto result = message(channel);
   EXPECT_EQ(result.status[0].level, Status::ERROR);
@@ -358,7 +358,7 @@ TEST(HealthChannel, InvalidRegisterAndWriteFailure)
   channel.bind(0, &code, nullptr);
   channel.read(0, true, 1000);
   EXPECT_EQ(message(channel).status[1].level, Status::ERROR);
-  channel.write(-6, 1000);
+  channel.write({-6}, 1000);
   auto result = message(channel);
   EXPECT_EQ(result.status[0].level, Status::ERROR);
   EXPECT_EQ(field(result.status[0], "write_failures"), "1");
@@ -416,7 +416,7 @@ TEST(HealthChannel, CountersAndSdkEvidenceDistinguishPrimingFromReceivedSamples)
   EXPECT_EQ(channel.ownerSnapshot().devices[0].samples, 0U);
   EXPECT_FALSE(channel.ownerSnapshot().read_sdk_valid);
   channel.read(0, true, 400, true, 0);
-  channel.write(-6, 400, true, -1001);
+  channel.write({-6, true, -1001}, 400);
   const auto frame = channel.ownerSnapshot();
   EXPECT_EQ(frame.devices[0].samples, 1U);
   EXPECT_EQ(frame.read_calls, 4U);
@@ -428,7 +428,7 @@ TEST(HealthChannel, CountersAndSdkEvidenceDistinguishPrimingFromReceivedSamples)
   EXPECT_EQ(frame.last_read_error, -7);
   EXPECT_EQ(frame.last_read_error_sdk, -3001);
   EXPECT_TRUE(frame.last_read_error_sdk_valid);
-  channel.write(0, 500, true, 0);
+  channel.write({0, true, 0}, 500);
   EXPECT_EQ(channel.ownerSnapshot().last_write_error_sdk, -1001);
 }
 
@@ -477,7 +477,7 @@ TEST_F(RosDiagnostics, PublishesActualTopicFrom1khzProducerAndBecomesStale)
   uint64_t publication = 0;
   auto subscription = node->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
     "/diagnostics", rclcpp::QoS(10),
-    [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr msg) {
+    [&](const diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr & msg) {
       if (msg->status.size() != 3 || msg->status[0].name != "integration/bus") {return;}
       EXPECT_EQ(field(msg->status[1], "diagnostics_schema"), "2");
       EXPECT_EQ(field(msg->status[1], "firmware_version"), "49");
@@ -524,7 +524,7 @@ TEST_F(RosDiagnostics, ActualDhiReportsPortFailureBeforeAnyControllerStarts)
   bool saw_port_failure = false;
   auto subscription = observer->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
     "/diagnostics", rclcpp::QoS(1).reliable().transient_local(),
-    [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr msg) {
+    [&](const diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr & msg) {
       if (msg->status.empty() || msg->status[0].name != "startup_test/bus") {return;}
       saw_port_failure |= msg->status[0].level == Status::ERROR &&
       field(msg->status[0], "phase") == "FAILED" &&
@@ -592,7 +592,7 @@ TEST_F(RosDiagnostics, MissingModelFileReturnsErrorWithoutExiting)
   bool saw_failure = false;
   auto subscription = node->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
     "/diagnostics", rclcpp::QoS(1).reliable().transient_local(),
-    [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr msg) {
+    [&](const diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr & msg) {
       if (msg->status.empty() || msg->status[0].name != "missing_model_hardware/bus") {return;}
       saw_failure |= msg->status[0].level == Status::ERROR &&
       field(msg->status[0], "stage") == "models" &&
@@ -634,20 +634,20 @@ TEST_F(RosDiagnostics, JournalReplaysDeviceFailureAfterWriterDestruction)
     diag::StartupJournal journal(directory.path.string(), "run-1", "arm/left");
     record_path = journal.path();
     diag::HealthChannel channel(2);
-    channel.stage(diag::Stage::DeviceInit, 201, 21, -16, diag::steadyNowNs());
+    channel.stage({diag::Stage::DeviceInit, 201, 21, -16}, diag::steadyNowNs());
     channel.phase(diag::Phase::Failed, diag::steadyNowNs());
     journal.record(channel.ownerSnapshot(), "mock-port", identities);
   }
   const auto record = diag::readStartupRecord(record_path);
   const auto now_ns = std::stoll(field(record.status[0], "recorded_at_unix_ns")) + 1000000000;
-  const auto status = diag::replayStartupRecord(record, "run-1", now_ns, 100000000);
+  const auto status = diag::replayStartupRecord(record, "run-1", now_ns, 100ms);
   EXPECT_EQ(status.level, Status::ERROR);
   EXPECT_EQ(status.name, "dhi_startup/arm/left");
   EXPECT_EQ(field(status, "target_id"), "21");
   EXPECT_EQ(field(status, "target_comm_id"), "201");
   EXPECT_EQ(field(status, "stage_result"), "-16");
   EXPECT_EQ(field(status, "record_age_ms"), "1000");
-  EXPECT_THROW(diag::replayStartupRecord(record, "different-run", now_ns, 1000),
+  EXPECT_THROW(diag::replayStartupRecord(record, "different-run", now_ns, 1us),
     std::runtime_error);
 }
 
@@ -660,12 +660,12 @@ TEST_F(RosDiagnostics, JournalDistinguishesIncompleteAttemptAndSuccessfulInitial
   auto record = diag::readStartupRecord(journal.path());
   const auto attempt = field(record.status[0], "attempt_id");
   const auto stamp = std::stoll(field(record.status[0], "recorded_at_unix_ns"));
-  EXPECT_EQ(diag::replayStartupRecord(record, "run-2", stamp, 1000).level, Status::WARN);
-  EXPECT_EQ(diag::replayStartupRecord(record, "run-2", stamp + 2000, 1000).level, Status::STALE);
+  EXPECT_EQ(diag::replayStartupRecord(record, "run-2", stamp, 1us).level, Status::WARN);
+  EXPECT_EQ(diag::replayStartupRecord(record, "run-2", stamp + 2000, 1us).level, Status::STALE);
   channel.phase(diag::Phase::Ready, diag::steadyNowNs());
   journal.record(channel.ownerSnapshot(), "mock-port", identities);
   record = diag::readStartupRecord(journal.path());
-  auto status = diag::replayStartupRecord(record, "run-2", stamp + 2000, 1000);
+  auto status = diag::replayStartupRecord(record, "run-2", stamp + 2000, 1us);
   EXPECT_EQ(status.level, Status::OK);
   EXPECT_EQ(field(status, "attempt_id"), attempt);
   EXPECT_NE(field(status, "report_scope").find("not live hardware health"), std::string::npos);
@@ -715,7 +715,7 @@ TEST_F(RosDiagnostics, JournalReaderNeverSeesPartiallyReplacedFile)
       }
     });
   for (int i = 0; i < 50; ++i) {
-    channel.stage(diag::Stage::DeviceInit, 201, 21, -16, diag::steadyNowNs());
+    channel.stage({diag::Stage::DeviceInit, 201, 21, -16}, diag::steadyNowNs());
     channel.phase(i % 2 ? diag::Phase::Ready : diag::Phase::Failed, diag::steadyNowNs());
     journal.record(channel.ownerSnapshot(), "mock-port", identities);
   }
@@ -775,8 +775,8 @@ diag::ResponseEvidence actualPartialReply()
   const std::string hex =
     "fffffd00fe940055001f9afdffff00000000010000a2fd1700000097520020b2000000000000"
     "00000000bb00eeffffff3bd10021a10400000000000001000091042100000098e1";
-  for (unsigned i = 0; i < 71; ++i) {
-    e.bytes[i] = std::stoul(hex.substr(i * 2, 2), nullptr, 16);
+  for (std::size_t i = 0; i < 71; ++i) {
+    e.bytes[i] = static_cast<uint8_t>(std::stoul(hex.substr(i * 2, 2), nullptr, 16));
   }
   return e;
 }
@@ -912,7 +912,7 @@ TEST_F(RosDiagnostics, LateSubscriberSeesStoppedFailureAndThenActualRecovery)
   bool saw_recovery = false;
   auto subscription = node->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
     "/diagnostics", rclcpp::QoS(1).reliable().transient_local(),
-    [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr msg) {
+    [&](const diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr & msg) {
       if (msg->status.empty() || msg->status[0].name != "retained_leg/bus") {return;}
       const auto & bus = msg->status[0];
       saw_failure |= field(bus, "phase") == "FAILED" &&
@@ -947,7 +947,7 @@ diag::ResponseEvidence capturedCorrupt110()
     "fffffd00fe670055001581cbffffa6ffffff000000201ccef600164d04000000000000000000"
     "1f1c9ecb00177dfdffff510000000000001f1b5c370018fa3e0000c6fefffffcff001e1cd858"
     "001971f9ffff92fcffff0600001e1bcf09ffdbafffffffbbfbffffffffffbfdffbad";
-  for (unsigned i = 0; i < 110; ++i) {
+  for (std::size_t i = 0; i < 110; ++i) {
     e.bytes[i] = static_cast<uint8_t>(std::stoul(hex.substr(i * 2, 2), nullptr, 16));
   }
   return e;
@@ -1065,7 +1065,7 @@ TEST_F(RosDiagnostics, CapturedFailureReachesTopicAndJournalWithFirstAndLatest)
   bool observed = false;
   auto subscription = node->create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
     "/diagnostics", rclcpp::QoS(1).reliable().transient_local(),
-    [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr msg) {
+    [&](const diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr & msg) {
       if (msg->status.empty() || msg->status[0].name != "replayed_leg/bus") {return;}
       const auto & bus = msg->status[0];
       observed = field(bus, "response_first_integrity_fault_expected_id") == "26" &&
@@ -1123,8 +1123,8 @@ TEST(HealthChannel, ChannelTimingCountsTransfersAndKeepsSignedArrivalOffsets)
   constexpr int64_t start = 2000000000;
   channel.readTiming(start, start + 50000, start - 40000);
   channel.readTiming(start + 1000000, start + 1110000, 0);
-  channel.sentTiming(start + 200000, 128, 550, Source::Learned, 1000);
-  channel.sentTiming(start + 1801000, 0, 552, Source::Learned, 1000);
+  channel.sentTiming(start + 200000, {128, 550, Source::Learned}, 1000);
+  channel.sentTiming(start + 1801000, {0, 552, Source::Learned}, 1000);
   channel.receivedGroup(start + 50000);
   diag::TimingWindow window;
   EXPECT_FALSE(channel.takeTiming(window));

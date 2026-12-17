@@ -35,7 +35,7 @@ namespace
 {
 using Array = diagnostic_msgs::msg::DiagnosticArray;
 using Status = diagnostic_msgs::msg::DiagnosticStatus;
-constexpr std::size_t kMaximumRecordBytes = 1024 * 1024;
+constexpr std::size_t kMaximumRecordBytes = 1024UL * 1024UL;
 
 void add(Status & status, const std::string & key, const std::string & text)
 {
@@ -185,7 +185,7 @@ Array readStartupRecord(const std::filesystem::path & path)
 
 Status replayStartupRecord(
   const Array & record, const std::string & run_id, int64_t now_unix_ns,
-  int64_t incomplete_timeout_ns)
+  std::chrono::nanoseconds incomplete_timeout)
 {
   if (record.status.empty()) {throw std::runtime_error("Empty startup record");}
   Status status = record.status.front();
@@ -208,8 +208,8 @@ Status replayStartupRecord(
     status.level = Status::OK;
     status.message = "Initialization completed; runtime/activation health is reported separately";
   } else if (phase == "INITIALIZING") {
-    status.level = age > incomplete_timeout_ns ? Status::STALE : Status::WARN;
-    status.message = age > incomplete_timeout_ns ?
+    status.level = age > incomplete_timeout.count() ? Status::STALE : Status::WARN;
+    status.message = age > incomplete_timeout.count() ?
       "Initialization result missing; process may have stopped or initialization is still blocked" :
       "Initialization started; awaiting result";
   } else {

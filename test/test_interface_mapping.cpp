@@ -42,6 +42,7 @@ HandlerVarType channel(
   }
   return result;
 }
+}  // namespace
 
 TEST(InterfaceMapping, ResolvesFirstAliasPerInputAndAppliesConversionAfterSum)
 {
@@ -102,4 +103,3 @@ TEST(InterfaceMapping, BindsSensorFieldsByComponentAndName)
   EXPECT_DOUBLE_EQ(*sensor.value_ptr_vec[1], 3);
   EXPECT_DOUBLE_EQ(*sensor.value_ptr_vec[2], 8);
 }
-}  // namespace

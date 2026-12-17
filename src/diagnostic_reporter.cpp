@@ -239,7 +239,8 @@ ResponseBoundary decodeResponseEvidence(const ResponseEvidence & e)
     const unsigned end = 8 + (i + 1) * step;
     if (end > e.stored_bytes) {break;}
     if (crc(end - 2) != uint16_t(b[end - 2] | (b[end - 1] << 8))) {
-      r.integrity_fault_expected_id = e.ids[i]; r.integrity_fault_offset = 8 + i * step;
+      r.integrity_fault_expected_id = e.ids[i];
+      r.integrity_fault_offset = static_cast<int>(8 + i * step);
       r.wire_error_untrusted = b[8 + i * step]; r.wire_id_untrusted = b[9 + i * step];
       r.received_crc = uint16_t(b[end - 2] | (b[end - 1] << 8)); r.computed_crc = crc(end - 2);
       r.validation = "prefix_crc_failed"; return r;
@@ -592,7 +593,7 @@ void DiagnosticReporter::saveResponseEvent(const ResponseEvidence & e)
         }
       }
     }
-    if (std::filesystem::exists(path) && std::filesystem::file_size(path) >= 4 * 1024 * 1024) {
+    if (std::filesystem::exists(path) && std::filesystem::file_size(path) >= 4ULL * 1024 * 1024) {
       std::filesystem::remove(path.string() + ".3");
       for (int i = 2; i >= 0; --i) {
         const auto from = i ? path.string() + "." + std::to_string(i) : path.string();

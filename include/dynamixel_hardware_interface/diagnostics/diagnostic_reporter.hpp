@@ -14,8 +14,7 @@
 //
 // Authors: Wonho Yun, Woojin Wie
 
-#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__DIAGNOSTIC_REPORTER_HPP_
-#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__DIAGNOSTIC_REPORTER_HPP_
+#pragma once
 
 #include <condition_variable>
 #include <filesystem>
@@ -94,4 +93,3 @@ private:
   std::thread worker_;
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
-#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__DIAGNOSTIC_REPORTER_HPP_

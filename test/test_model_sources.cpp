@@ -57,9 +57,15 @@ protected:
     info.SetDxlModelFolderPath((root / "core").c_str());
     info.AddDxlModelFolderPath((root / "project").string());
   }
-  void expectAddress(DynamixelInfo & info, uint16_t model_number, unsigned expected, uint8_t fw = 0)
+  struct Model
   {
-    info.ReadDxlModelFile(1, 1, model_number, fw);
+    uint16_t number{0};
+    uint8_t firmware{0};
+  };
+
+  void expectAddress(DynamixelInfo & info, Model model, uint16_t expected)
+  {
+    info.ReadDxlModelFile(1, 1, model.number, model.firmware);
     uint16_t address = 0;
     uint8_t size = 0;
     ASSERT_TRUE(info.GetDxlControlItem(1, 1, "Present Position", address, size));
@@ -74,10 +80,10 @@ TEST_F(ModelSources, KeepsDirectoryWithEachModelAndFirmwareVariant)
   sources(info);
   info.AddDxlModelFolderPath((root / "project" / ".").string());
   info.InitDxlModelInfo();
-  expectAddress(info, 1, 10);
-  expectAddress(info, 2, 20);
-  expectAddress(info, 2, 42, 42);
-  expectAddress(info, 2, 20, 43);
+  expectAddress(info, {1}, 10);
+  expectAddress(info, {2}, 20);
+  expectAddress(info, {2, 42}, 42);
+  expectAddress(info, {2, 43}, 20);
 }
 
 TEST_F(ModelSources, ExactFirmwareTakesPrecedenceOnlyForThatVersion)
@@ -86,11 +92,11 @@ TEST_F(ModelSources, ExactFirmwareTakesPrecedenceOnlyForThatVersion)
   DynamixelInfo info;
   sources(info);
   info.InitDxlModelInfo();
-  expectAddress(info, 2, 95, 45);
-  expectAddress(info, 2, 42, 42);
-  expectAddress(info, 2, 20, 46);
-  expectAddress(info, 2, 20, 0);
-  expectAddress(info, 1, 10, 45);
+  expectAddress(info, {2, 45}, 95);
+  expectAddress(info, {2, 42}, 42);
+  expectAddress(info, {2, 46}, 20);
+  expectAddress(info, {2, 0}, 20);
+  expectAddress(info, {1, 45}, 10);
 }
 
 TEST_F(ModelSources, KeepsAliasesThatShareAnAddress)
@@ -102,7 +108,7 @@ TEST_F(ModelSources, KeepsAliasesThatShareAnAddress)
   DynamixelInfo info;
   sources(info);
   info.InitDxlModelInfo();
-  expectAddress(info, 2, 20);
+  expectAddress(info, {2}, 20);
   uint16_t address = 0;
   uint8_t size = 0;
   ASSERT_TRUE(info.GetDxlControlItem(1, 1, "position", address, size));
@@ -117,7 +123,7 @@ TEST_F(ModelSources, CollisionRejectsWholeReloadAndPreservesPreviousIndex)
   info.InitDxlModelInfo();
   write("project/dynamixel.model", "Number Name\n1 shared.model\n");
   EXPECT_THROW(info.InitDxlModelInfo(), std::runtime_error);
-  expectAddress(info, 2, 20);
+  expectAddress(info, {2}, 20);
 }
 
 TEST_F(ModelSources, AcceptsLegacyProjectHeader)
@@ -126,9 +132,9 @@ TEST_F(ModelSources, AcceptsLegacyProjectHeader)
   sources(info);
   write("project/dynamixel.model", "Model Number\tModel File\n2 shared.model\n");
   info.InitDxlModelInfo();
-  expectAddress(info, 1, 10);
-  expectAddress(info, 2, 20);
-  expectAddress(info, 2, 42, 42);
+  expectAddress(info, {1}, 10);
+  expectAddress(info, {2}, 20);
+  expectAddress(info, {2, 42}, 42);
 }
 
 TEST_F(ModelSources, RejectsUnrecognizedHeader)
@@ -161,7 +167,7 @@ TEST_F(ModelSources, ResetRemovesPreviousProjectAndAcceptsFinalLineWithoutNewlin
   write("core/dynamixel.model", "Number Name\n\n# Core model\n1 shared.model");
   info.SetDxlModelFolderPath((root / "core").c_str());
   info.InitDxlModelInfo();
-  expectAddress(info, 1, 10);
+  expectAddress(info, {1}, 10);
   EXPECT_EQ(info.GetModelName(2), "unknown");
 }
 
@@ -184,14 +190,14 @@ TEST(RegisterConversion, PreservesWidthSignAndOffset)
   for (uint8_t width : {1, 2, 4}) {
     const uint32_t sign = uint32_t{1} << (8 * width - 1);
     const uint32_t mask = (sign - 1) | sign;
-    EXPECT_DOUBLE_EQ(signed_field.decode(sign, width), -0.25 * sign + 0.5);
-    EXPECT_DOUBLE_EQ(signed_field.decode(mask, width), 0.25);
-    EXPECT_EQ(signed_field.encode(0.25, width), UINT32_MAX);
-    EXPECT_DOUBLE_EQ(unsigned_field.decode(mask, width), mask * 0.25 + 0.5);
-    EXPECT_EQ(unsigned_field.encode(mask * 0.25 + 0.5, width), mask);
+    EXPECT_DOUBLE_EQ(signed_field.decode(sign, {width}), -0.25 * sign + 0.5);
+    EXPECT_DOUBLE_EQ(signed_field.decode(mask, {width}), 0.25);
+    EXPECT_EQ(signed_field.encode(0.25, {width}), UINT32_MAX);
+    EXPECT_DOUBLE_EQ(unsigned_field.decode(mask, {width}), mask * 0.25 + 0.5);
+    EXPECT_EQ(unsigned_field.encode(mask * 0.25 + 0.5, {width}), mask);
   }
-  EXPECT_THROW(signed_field.decode(0, 3), std::runtime_error);
-  EXPECT_THROW(unsigned_field.encode(0, 8), std::runtime_error);
+  EXPECT_THROW(signed_field.decode(0, {3}), std::runtime_error);
+  EXPECT_THROW(unsigned_field.encode(0, {8}), std::runtime_error);
 }
 
 TEST(RegisterConversion, RebindsPerModelAndPreservesTruncation)
@@ -204,10 +210,10 @@ TEST(RegisterConversion, RebindsPerModelAndPreservesTruncation)
   const auto field = RegisterConversion::resolve(info, 1, 1, "current");
   for (double value : {-0.3, 0.3, 0.499, -0.499, -0.001, 0.0}) {
     const auto raw = info.ConvertUnitToValue<int16_t>(1, 1, "current", value);
-    EXPECT_EQ(field.encode(value, 2), static_cast<uint32_t>(raw));
-    EXPECT_DOUBLE_EQ(field.decode(static_cast<uint32_t>(raw), 2),
+    EXPECT_EQ(field.encode(value, {2}), static_cast<uint32_t>(raw));
+    EXPECT_DOUBLE_EQ(field.decode(static_cast<uint32_t>(raw), {2}),
       info.ConvertValueToUnit<int16_t>(1, 1, "current", raw));
   }
   device.unit_map["current"] = 0.5;
-  EXPECT_EQ(RegisterConversion::resolve(info, 1, 1, "current").encode(1.0, 2), 2u);
+  EXPECT_EQ(RegisterConversion::resolve(info, 1, 1, "current").encode(1.0, {2}), 2u);
 }

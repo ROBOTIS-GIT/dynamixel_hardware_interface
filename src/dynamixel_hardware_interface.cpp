@@ -755,7 +755,7 @@ void DynamixelHardware::bindDiagnostics()
 void DynamixelHardware::diagnosticStage(diagnostics::Stage stage, int comm_id, int id, int result)
 {
   if (health_channel_) {
-    health_channel_->stage(stage, comm_id, id, result, diagnostics::steadyNowNs());
+    health_channel_->stage({stage, comm_id, id, result}, diagnostics::steadyNowNs());
   }
 }
 
@@ -819,6 +819,7 @@ DynamixelHardware::on_export_state_interfaces()
   }
   if (!publishExportedStates()) {throw std::runtime_error("Cannot initialize state interfaces");}
   std::vector<hardware_interface::StateInterface::ConstSharedPtr> interfaces;
+  interfaces.reserve(exported_states_.size());
   for (const auto & binding : exported_states_) {
     interfaces.push_back(binding.interface);
   }
@@ -861,6 +862,7 @@ DynamixelHardware::on_export_command_interfaces()
     throw std::runtime_error("Cannot initialize command interfaces");
   }
   std::vector<hardware_interface::CommandInterface::SharedPtr> interfaces;
+  interfaces.reserve(exported_commands_.size());
   for (const auto & binding : exported_commands_) {
     interfaces.push_back(binding.interface);
   }
@@ -1572,8 +1574,10 @@ hardware_interface::return_type DynamixelHardware::write(
       using Estimate = diagnostics::HealthFrame::Estimate;
       const auto source = dxl_comm_->transportConfigured() ? Estimate::Configured :
         (dxl_comm_->transportLearned() ? Estimate::Learned : Estimate::Wire);
-      health_channel_->sentTiming(dxl_comm_->pendingTxNs(), dxl_comm_->lastSentRdt(),
-        dxl_comm_->transportEstimate(), source, optimized_sync_read_nominal_period_valid_ ?
+      health_channel_->sentTiming(
+        dxl_comm_->pendingTxNs(),
+        {dxl_comm_->lastSentRdt(), dxl_comm_->transportEstimate(), source},
+        optimized_sync_read_nominal_period_valid_ ?
         optimized_sync_read_nominal_period_usec_ : period.seconds() * 1e6);
     }
     const auto sdk = dxl_comm_->LastWriteSdkResult();
@@ -1581,7 +1585,7 @@ hardware_interface::return_type DynamixelHardware::write(
     if (write_result == DxlError::OPTIMIZED_NO_TRANSFER) {
       health_channel_->writeWithoutTransfer(diagnostics::steadyNowNs());
     } else {
-      health_channel_->write(write_result, diagnostics::steadyNowNs(), sdk.valid, sdk.result);
+      health_channel_->write({write_result, sdk.valid, sdk.result}, diagnostics::steadyNowNs());
     }
   }
   if ((recovery_damping_active_ || recovery_startup_active_) && write_result != DxlError::OK) {

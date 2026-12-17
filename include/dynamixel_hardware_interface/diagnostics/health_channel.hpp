@@ -14,8 +14,7 @@
 //
 // Authors: Wonho Yun, Woojin Wie
 
-#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__HEALTH_CHANNEL_HPP_
-#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__HEALTH_CHANNEL_HPP_
+#pragma once
 
 #include <array>
 #include <atomic>
@@ -80,10 +79,10 @@ struct HealthFrame
   uint64_t write_failures{0};
   uint64_t valid_group_responses{};
   int64_t last_valid_response_ns{};
-  enum class Estimate {Wire, Learned, Configured};
+  enum class Estimate : uint8_t {Wire, Learned, Configured};
   Estimate transport_source{Estimate::Wire};
   double transport_estimate_us{};
-  int32_t last_sent_rdt_us{-1};
+  int64_t last_sent_rdt_us{-1};
   uint64_t read_calls{0};
   uint64_t write_calls{0};
   uint64_t optimized_reads_without_transfer{0};
@@ -143,7 +142,7 @@ public:
 private:
   static constexpr unsigned kDirty = 4;
   static constexpr unsigned kIndex = 3;
-  std::array<T, 3> slots_{};
+  alignas(64) std::array<T, 3> slots_{};
   alignas(64) std::atomic<unsigned> middle_{1};
   alignas(64) unsigned back_{2};
   alignas(64) unsigned front_{0};
@@ -184,12 +183,20 @@ public:
     state_.devices.at(index).sampled = false;
   }
 
-  void stage(Stage stage, int comm_id, int id, int result, int64_t now_ns) noexcept
+  struct StageResult
   {
-    state_.stage = stage;
-    state_.target_comm_id = comm_id;
-    state_.target_id = id;
-    state_.stage_result = result;
+    Stage stage;
+    int comm_id;
+    int id;
+    int result;
+  };
+
+  void stage(StageResult update, int64_t now_ns) noexcept
+  {
+    state_.stage = update.stage;
+    state_.target_comm_id = update.comm_id;
+    state_.target_id = update.id;
+    state_.stage_result = update.result;
     publish(now_ns);
   }
 
@@ -237,9 +244,14 @@ public:
     if (arrival > 0 && arrival <= end) {timing_.arrival_offset.add((arrival - start) / 1000);}
   }
 
-  void sentTiming(
-    int64_t tx, uint32_t rdt, double estimate, HealthFrame::Estimate source,
-    double nominal_us) noexcept
+  struct TransportTiming
+  {
+    uint32_t return_delay_us;
+    double estimate_us;
+    HealthFrame::Estimate source;
+  };
+
+  void sentTiming(int64_t tx, TransportTiming transport, double nominal_us) noexcept
   {
     if (tx <= last_tx_ns_) {return;}
     advanceTiming(tx);
@@ -247,12 +259,14 @@ public:
       const auto dt = tx - last_tx_ns_;
       timing_.tx_interval.add(dt / 1000);
       timing_.gap_threshold_us = 1.5 * nominal_us;
-      if (nominal_us > 0 && dt > timing_.gap_threshold_us * 1000) {++timing_.tx_gaps;}
+      if (nominal_us > 0 && static_cast<double>(dt) > timing_.gap_threshold_us * 1000) {
+        ++timing_.tx_gaps;
+      }
     }
     last_tx_ns_ = tx;
-    state_.last_sent_rdt_us = rdt;
-    state_.transport_estimate_us = estimate;
-    state_.transport_source = source;
+    state_.last_sent_rdt_us = transport.return_delay_us;
+    state_.transport_estimate_us = transport.estimate_us;
+    state_.transport_source = transport.source;
   }
 
   void resetTiming() noexcept
@@ -379,8 +393,16 @@ public:
     publish(now_ns);
   }
 
-  void write(int result, int64_t now_ns, bool sdk_valid = false, int sdk_result = 0) noexcept
+  struct WriteResult
   {
+    int result;
+    bool sdk_valid{false};
+    int sdk_result{0};
+  };
+
+  void write(WriteResult status, int64_t now_ns) noexcept
+  {
+    const auto [result, sdk_valid, sdk_result] = status;
     ++state_.write_calls;
     state_.write_sdk_valid = sdk_valid;
     state_.write_sdk_result = sdk_result;
@@ -457,8 +479,11 @@ private:
       window_start_ns_ += ((now - window_start_ns_) / second) * second;
     }
   }
-  TimingWindow timing_{};
   LatestFrame<TimingWindow> timing_mailbox_;
+  ResponseEventQueue response_events_{};
+  LatestFrame<ResponseEvidence> response_mailbox_{};
+  LatestFrame<HealthFrame> mailbox_;
+  TimingWindow timing_{};
   int64_t window_start_ns_{}, last_tx_ns_{};
 
   struct Input
@@ -503,13 +528,9 @@ private:
   const std::size_t count_;
   std::array<Input, kMaxDevices> inputs_{};
   HealthFrame state_{};  // Producer-owned.
-  bool response_episode_active_{false};
   uint64_t response_episode_generation_{0}, response_incident_{0};
-  ResponseEventQueue response_events_{};
-  LatestFrame<ResponseEvidence> response_mailbox_{};
-  LatestFrame<HealthFrame> mailbox_;
+  bool response_episode_active_{false};
   // Device metadata stays outside HealthFrame, which is copied on each control cycle.
-  std::array<std::atomic<uint8_t>, kMaxDevices> firmware_versions_;
+  std::array<std::atomic<uint8_t>, kMaxDevices> firmware_versions_{};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
-#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__HEALTH_CHANNEL_HPP_

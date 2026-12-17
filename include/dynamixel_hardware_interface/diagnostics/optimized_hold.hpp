@@ -23,7 +23,7 @@
 namespace rclcpp {class Logger;}
 namespace dynamixel_hardware_interface::diagnostics
 {
-enum class HoldCause {Rx, Tx};
+enum class HoldCause : uint8_t {Rx, Tx};
 inline constexpr unsigned kOptimizedHoldWrites = 5;
 
 struct HoldSnapshot

@@ -168,13 +168,13 @@ private:
   double conversion_slope_{0.0};
   double conversion_intercept_{0.0};
 
-  enum class StartMode { Activation, Recovery };
-  enum class InitialRequest { Position, Command };
+  enum class StartMode : uint8_t { Activation, Recovery };
+  enum class InitialRequest : uint8_t { Position, Command };
   struct StartupBudget
   {
     std::chrono::steady_clock::time_point started;
-    bool require_optimized;
-    bool retry_available;
+    bool require_optimized{false};
+    bool retry_available{false};
   };
   hardware_interface::CallbackReturn start(StartMode mode);
   bool exchangeAtStartup(InitialRequest request, StartupBudget & budget);

@@ -21,60 +21,17 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
-#include <new>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "allocation_counter.hpp"
 #include "dynamixel_hardware_interface/diagnostics/diagnostic_reporter.hpp"
 
-namespace
-{
-thread_local bool count_allocations = false;
-thread_local std::size_t capture_allocations = 0;
-}
-void * operator new(std::size_t size)
-{
-  if (count_allocations) {++capture_allocations;}
-  if (void * memory = std::malloc(size ? size : 1)) {return memory;}
-  throw std::bad_alloc();
-}
-void * operator new[](std::size_t size) {return ::operator new(size);}
-[[gnu::noinline]] void operator delete(void * memory) noexcept {std::free(memory);}
-[[gnu::noinline]] void operator delete[](void * memory) noexcept {std::free(memory);}
-[[gnu::noinline]] void operator delete(void * memory, std::size_t) noexcept {std::free(memory);}
-[[gnu::noinline]] void operator delete[](void * memory, std::size_t) noexcept {std::free(memory);}
-void * operator new(std::size_t size, std::align_val_t alignment)
-{
-  if (count_allocations) {++capture_allocations;}
-  void * memory = nullptr;
-  if (posix_memalign(&memory, static_cast<std::size_t>(alignment), size ? size : 1) == 0) {
-    return memory;
-  }
-  throw std::bad_alloc();
-}
-void * operator new[](std::size_t size, std::align_val_t alignment)
-{
-  return ::operator new(size, alignment);
-}
-[[gnu::noinline]] void operator delete(void * memory, std::align_val_t) noexcept
-{
-  std::free(memory);
-}
-[[gnu::noinline]] void operator delete[](void * memory, std::align_val_t) noexcept
-{
-  std::free(memory);
-}
-[[gnu::noinline]] void operator delete(void * memory, std::size_t, std::align_val_t) noexcept
-{
-  std::free(memory);
-}
-[[gnu::noinline]] void operator delete[](void * memory, std::size_t, std::align_val_t) noexcept
-{
-  std::free(memory);
-}
+using dynamixel_hardware_interface::test::allocation_count;
+using dynamixel_hardware_interface::test::count_allocations;
 
-int main(int argc, char ** argv)
+int run(int argc, char ** argv)
 {
   namespace diag = dynamixel_hardware_interface::diagnostics;
   using namespace std::chrono_literals;
@@ -140,7 +97,7 @@ int main(int argc, char ** argv)
     if (capture) {
       capture->read(failed ? -7 : 0, !failed, diag::steadyNowNs(), true, failed ? -3001 : 0);
       const bool write_failed = i >= 3500 && i < 4000;
-      capture->write(write_failed ? -6 : 0, diag::steadyNowNs(), true, write_failed ? -1001 : 0);
+      capture->write({write_failed ? -6 : 0, true, write_failed ? -1001 : 0}, diag::steadyNowNs());
     }
     count_allocations = false;
     const auto end = std::chrono::steady_clock::now();
@@ -168,10 +125,20 @@ int main(int argc, char ** argv)
     ",\"capture_p99_ns\":" << durations[cycles * 99 / 100] <<
     ",\"capture_p999_ns\":" << durations[cycles * 999 / 1000] <<
     ",\"capture_max_ns\":" << durations.back() <<
-    ",\"capture_cpp_allocations\":" << capture_allocations <<
+    ",\"capture_cpp_allocations\":" << allocation_count <<
     ",\"capture_over_1ms\":" << execution_overruns <<
     ",\"scheduled_deadline_misses\":" << scheduled_deadline_misses <<
     ",\"wake_lateness_max_ns\":" << lateness.back() << "}\n";
   rclcpp::shutdown();
-  return capture_allocations == 0 ? 0 : 1;
+  return allocation_count == 0 ? 0 : 1;
+}
+
+int main(int argc, char ** argv)
+{
+  try {
+    return run(argc, argv);
+  } catch (const std::exception & error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
 }
