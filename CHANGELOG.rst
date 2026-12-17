@@ -2,6 +2,18 @@
 Changelog for package dynamixel_hardware_interface
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+2.0.0 (2026-12-16)
+------------------
+* Added Optimized Sync Read, read-after-write and DYNAMIXEL HUB support with DYNAMIXEL SDK 5.0.0 or later
+* Added per-device diagnostics, startup error reporting and recovery for communication failures
+* Added project model directories with checks for missing files and duplicate model numbers
+* Removed duplicate XC430 entries from the built-in index without changing the available models
+* Switched to shared state and command interfaces on ROS 2 Jazzy. Rebuild direct C++ consumers
+* Removed the ``dxl_state`` publisher and the ``get_dxl_data``, ``set_dxl_data``, ``reboot_dxl`` and ``set_dxl_torque`` services.
+  Applications that use these endpoints must migrate before upgrading
+* Removed the unused service queues, buffered item API and direct dependencies on the former ROS interfaces
+* Contributors: Wonho Yun, Woojin Wie
+
 1.5.5 (2026-12-15)
 ------------------
 * Fixed a memory leak in Sync Write and Bulk Write by using fixed-size local buffers

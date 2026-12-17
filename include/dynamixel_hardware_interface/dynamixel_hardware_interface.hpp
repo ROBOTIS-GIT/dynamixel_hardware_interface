@@ -22,11 +22,14 @@
 #include <vector>
 #include <map>
 #include <unordered_map>
-#include <functional>
+#include <chrono>
+#include <shared_mutex>
 #include <utility>
 
 #include "rclcpp/rclcpp.hpp"
-#include "ament_index_cpp/get_package_share_directory.hpp"
+#include "dynamixel_hardware_interface/interface_mapping.hpp"
+#include "dynamixel_hardware_interface/recovery_gate.hpp"
+#include "ament_index_cpp/get_package_share_path.hpp"
 
 #include "hardware_interface/handle.hpp"
 #include "hardware_interface/hardware_info.hpp"
@@ -35,161 +38,125 @@
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 
 #include "dynamixel_hardware_interface/visibility_control.h"
+#include "dynamixel_hardware_interface/diagnostics/diagnostic_reporter.hpp"
+#include "dynamixel_hardware_interface/diagnostics/startup_journal.hpp"
 #include "dynamixel_hardware_interface/dynamixel/dynamixel.hpp"
-
-#include "dynamixel_interfaces/msg/dynamixel_state.hpp"
-#include "dynamixel_interfaces/srv/get_data_from_dxl.hpp"
-#include "dynamixel_interfaces/srv/set_data_to_dxl.hpp"
-#include "dynamixel_interfaces/srv/reboot_dxl.hpp"
-
-#include "realtime_tools/realtime_publisher.hpp"
-#include "realtime_tools/realtime_buffer.hpp"
-
-#include "std_srvs/srv/set_bool.hpp"
-
 
 namespace dynamixel_hardware_interface
 {
-/**
- * @brief Constants for hardware state interface names.
- */
 constexpr char HW_IF_HARDWARE_STATE[] = "hardware_state";
 constexpr char HW_IF_TORQUE_ENABLE[] = "torque_enable";
 
-/**
- * @brief Struct for handling variable types associated with Dynamixel components.
- */
-typedef struct HandlerVarType_
-{
-  uint8_t id;                                /**< ID of the Dynamixel component. */
-  uint8_t comm_id;                           /**< ID of the Dynamixel to be communicated. */
-  std::string name;                          /**< Name of the component. */
-  std::vector<std::string> interface_name_vec; /**< Vector of interface names. */
-  std::vector<std::shared_ptr<double>> value_ptr_vec; /**< Vector interface values. */
-} HandlerVarType;
-
-/**
- * @brief Enum for Dynamixel status.
- */
-typedef enum DxlStatus
-{
-  DXL_OK = 0,    /**< Normal status. */
-  HW_ERROR = 1,  /**< Hardware error status. */
-  COMM_ERROR = 2,/**< Communication error status. */
-  REBOOTING = 3, /**< Rebooting status. */
-} DxlStatus;
-
-/**
- * @brief Enum for Dynamixel torque status.
- */
-typedef enum DxlTorqueStatus
-{
-  TORQUE_ENABLED = 0,        /**< Torque is enabled. */
-  TORQUE_DISABLED = 1,       /**< Torque is disabled. */
-  REQUESTED_TO_ENABLE = 2,   /**< Torque enable is requested. */
-  REQUESTED_TO_DISABLE = 3,  /**< Torque disable is requested. */
-} DxlTorqueStatus;
-
-/**
- * @class DynamixelHardware
- * @brief Class for interfacing with Dynamixel hardware using the ROS2 hardware interface.
- *
- * This class is responsible for initializing, reading, and writing to Dynamixel actuators.
- * It also handles errors, resets, and publishes state information using ROS2 services and topics.
- */
-class DynamixelHardware : public
-  hardware_interface::SystemInterface, rclcpp::Node
+// ros2_control hardware plugin for DYNAMIXEL devices.
+class DynamixelHardware : public hardware_interface::SystemInterface
 {
 public:
-  /**
-   * @brief Constructor for DynamixelHardware.
-   */
   DynamixelHardware();
 
-  /**
-   * @brief Destructor for DynamixelHardware.
-   */
   ~DynamixelHardware();
 
-  /**
-   * @brief Initialization callback for hardware interface.
-   * @param params Parameters for the hardware component interface.
-   * @return Callback return indicating success or error.
-   */
   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
   hardware_interface::CallbackReturn on_init(
     const hardware_interface::HardwareComponentInterfaceParams & params) override;
 
-  /**
-   * @brief Exports state interfaces for ROS2.
-   * @return A vector of state interfaces.
-   */
-  DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
-  std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
+  hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State &) override;
+  hardware_interface::CallbackReturn on_configure(const rclcpp_lifecycle::State &) override;
+  hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State &) override;
 
-  /**
-   * @brief Exports command interfaces for ROS2.
-   * @return A vector of command interfaces.
-   */
   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
-  std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
+  std::vector<hardware_interface::StateInterface::ConstSharedPtr>
+  on_export_state_interfaces() override;
 
-  /**
-   * @brief Callback for activating the hardware interface.
-   * @param previous_state Previous lifecycle state.
-   * @return Callback return indicating success or error.
-   */
+  DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
+  std::vector<hardware_interface::CommandInterface::SharedPtr>
+  on_export_command_interfaces() override;
+
   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State & previous_state)
   override;
 
-  /**
-   * @brief Callback for deactivating the hardware interface.
-   * @param previous_state Previous lifecycle state.
-   * @return Callback return indicating success or error.
-   */
   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
   hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State & previous_state)
   override;
 
-  /**
-   * @brief Reads data from the hardware.
-   * @param time Current time.
-   * @param period Duration since the last read.
-   * @return Hardware interface return type indicating success or error.
-   */
   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
   hardware_interface::return_type  read(
     const rclcpp::Time & time, const rclcpp::Duration & period) override;
 
-  /**
-   * @brief Writes data to the hardware.
-   * @param time Current time.
-   * @param period Duration since the last write.
-   * @return Hardware interface return type indicating success or error.
-   */
   DYNAMIXEL_HARDWARE_INTERFACE_PUBLIC
   hardware_interface::return_type  write(
     const rclcpp::Time & time, const rclcpp::Duration & period) override;
 
 private:
-  ///// ros
-  rclcpp::Logger logger_;
-  rclcpp::Clock clock_;
+  struct StateBinding
+  {
+    hardware_interface::StateInterface::SharedPtr interface;
+    std::shared_ptr<double> value;
+  };
+  struct CommandBinding
+  {
+    hardware_interface::CommandInterface::SharedPtr interface;
+    std::shared_ptr<double> value;
+    const double * ros_value;
+  };
+  std::vector<StateBinding> exported_states_;
+  std::vector<CommandBinding> exported_commands_;
+  std::vector<std::shared_lock<std::shared_mutex>> command_read_locks_;
+  bool command_snapshot_deferred_{false};
+  bool publishExportedStates();
+  bool publishExportedCommands();
+  bool readExportedCommands();
+  hardware_interface::CallbackReturn initializeHardware();
+  bool prepareRecovery();
+  bool recovery_enabled_{false};
+  bool recovery_required_{false};
+  bool recovery_prepared_{false};
+  bool recovery_auto_rearm_{false};
+  bool recovery_damping_active_{false};
+  bool recovery_startup_mode_{false};
+  bool recovery_startup_active_{false};
+  double recovery_damping_gain_{3.0};
+  std::shared_ptr<RecoveryGate> recovery_gate_;
+  struct DampingTarget {double * position; double * goal; double * current; double * kp;
+    double * kd;};
+  std::vector<DampingTarget> damping_targets_;
+  void bindRecoveryDamping();
+  bool applyRecoveryDamping() noexcept;
+  bool recoveryPermitValid() const noexcept;
+  hardware_interface::CallbackReturn rearmRecoveryDamping();
+  hardware_interface::CallbackReturn rearmRecoveryStartup();
+  void setupDiagnostics();
+  void recordStartupDiagnostics();
+  void bindDiagnostics();
+  void diagnosticStage(diagnostics::Stage stage, int comm_id = -1, int id = -1, int result = 0);
+  DxlError readWithDiagnostics(double period_ms);
+  bool diagnostics_response_evidence_enabled_{false};
+  uint64_t response_last_generation_{0}, response_last_sequence_{0};
+  hardware_interface::return_type readCycle(
+    const rclcpp::Time & time, const rclcpp::Duration & period);
+  // The channel must outlive the reporter.
+  std::unique_ptr<diagnostics::HealthChannel> health_channel_;
+  std::shared_ptr<diagnostics::OptimizedHoldWarnings> hold_warnings_{
+    std::make_shared<diagnostics::OptimizedHoldWarnings>()};
+  rclcpp::TimerBase::SharedPtr hold_warning_timer_;
+  std::unique_ptr<diagnostics::DiagnosticReporter> diagnostic_reporter_;
+  std::unique_ptr<diagnostics::StartupJournal> startup_journal_;
+  std::vector<diagnostics::DeviceIdentity> diagnostic_devices_;
 
-  ///// dxl error
-  DxlStatus dxl_status_;
-  DxlError dxl_comm_err_;
-  std::map<uint8_t /*id*/, uint8_t /*err*/> dxl_hw_err_;
-  std::map<uint8_t /*id*/, uint8_t /*error code*/> dxl_error_code_;
-  DxlTorqueStatus dxl_torque_status_;
-  std::map<std::pair<uint8_t /*comm_id*/, uint8_t /*id*/>, bool /*enable*/> dxl_torque_state_;
+  rclcpp::Logger logger_;
+  rclcpp::Clock clock_{RCL_STEADY_TIME};
+
   std::vector<std::pair<uint8_t, uint8_t>> torque_enabled_comm_id_id_;
   double err_timeout_ms_;
+  double start_timeout_ms_;
+  bool disable_runtime_error_timeout_;
   rclcpp::Duration read_error_duration_{0, 0};
-  rclcpp::Duration write_error_duration_{0, 0};
   bool is_read_in_error_{false};
-  bool is_write_in_error_{false};
+  bool hardware_started_{false};
+  bool optimized_sync_read_rx_time_valid_{false};
+  bool optimized_sync_read_nominal_period_valid_{false};
+  double optimized_sync_read_nominal_period_usec_{0.0};
+  std::chrono::steady_clock::time_point optimized_sync_read_last_rx_time_;
 
   bool use_revolute_to_prismatic_{false};
   std::string conversion_dxl_name_{""};
@@ -201,32 +168,21 @@ private:
   double conversion_slope_{0.0};
   double conversion_intercept_{0.0};
 
-  /**
-   * @brief Starts the hardware interface.
-   * @return Callback return indicating success or error.
-   */
-  hardware_interface::CallbackReturn start();
+  enum class StartMode { Activation, Recovery };
+  enum class InitialRequest { Position, Command };
+  struct StartupBudget
+  {
+    std::chrono::steady_clock::time_point started;
+    bool require_optimized;
+    bool retry_available;
+  };
+  hardware_interface::CallbackReturn start(StartMode mode);
+  bool exchangeAtStartup(InitialRequest request, StartupBudget & budget);
 
-  /**
-   * @brief Stops the hardware interface.
-   * @return Callback return indicating success or error.
-   */
   hardware_interface::CallbackReturn stop();
 
-  /**
-   * @brief Checks for communication errors.
-   * @param dxl_comm_err The communication error status.
-   * @return The resulting error status.
-   */
   DxlError CheckError(DxlError dxl_comm_err);
 
-  /**
-   * @brief Resets communication with the hardware.
-   * @return True if the reset was successful, false otherwise.
-   */
-  bool CommReset();
-
-  ///// dxl variable
   std::string port_name_;
   std::string baud_rate_;
   std::vector<std::pair<uint8_t, uint8_t>> dxl_comm_id_id_;
@@ -238,109 +194,37 @@ private:
   std::vector<std::pair<uint8_t, uint8_t>> controller_comm_id_id_;
   std::map<uint8_t /*id*/, std::string /*interface_name*/> controller_item_;
 
-  ///// handler variable
   std::vector<HandlerVarType> hdl_trans_states_;
   std::vector<HandlerVarType> hdl_trans_commands_;
   std::vector<HandlerVarType> hdl_joint_states_;
   std::vector<HandlerVarType> hdl_joint_commands_;
 
-  ///// handler sensor variable
   std::vector<HandlerVarType> hdl_gpio_sensor_states_;
   std::vector<HandlerVarType> hdl_sensor_states_;
 
-  ///// handler controller variable
   std::vector<HandlerVarType> hdl_gpio_controller_states_;
   std::vector<HandlerVarType> hdl_gpio_controller_commands_;
 
   bool is_set_hdl_{false};
 
-  // joint <-> transmission matrix
   size_t num_of_joints_;
   size_t num_of_transmissions_;
   std::vector<std::vector<double>> transmission_to_joint_matrix_;
   std::vector<std::vector<double>> joint_to_transmission_matrix_;
 
-  /**
-   * @brief Helper function to initialize items
-   * @return True if initialization was successful, false otherwise.
-   */
   bool InitItem(const hardware_interface::ComponentInfo & gpio);
 
-  /**
-   * @brief Initializes the read items for Dynamixel.
-   * @return True if initialization was successful, false otherwise.
-   */
-  bool InitDxlReadItems();
+  bool InitDxlReadItems(bool reuse_interfaces = false);
 
-  /**
-   * @brief Initializes the write items for Dynamixel.
-   * @return True if initialization was successful, false otherwise.
-   */
-  bool InitDxlWriteItems();
+  bool InitDxlWriteItems(bool reuse_interfaces = false);
 
-  /**
-   * @brief Reads sensor data.
-   * @param sensor The sensor handler variable.
-   */
-  void ReadSensorData(const HandlerVarType & sensor);
-
-  ///// function
-  /**
-   * @brief Sets up the joint-to-transmission and transmission-to-joint matrices.
-   * @return True if matrices were set up successfully, false otherwise.
-   */
   bool SetMatrix();
 
-  /**
-   * @brief Calculates the joint states from transmission states.
-   */
   void CalcTransmissionToJoint();
 
-  /**
-   * @brief Calculates the transmission commands from joint commands.
-   */
   void CalcJointToTransmission();
 
-  /**
-   * @brief Synchronizes joint commands with the joint states.
-   */
   void SyncJointCommandWithStates();
-
-  /**
-   * @brief Changes the torque state of the Dynamixel.
-   */
-  void ChangeDxlTorqueState();
-
-  using DynamixelStateMsg = dynamixel_interfaces::msg::DynamixelState;
-  using StatePublisher = realtime_tools::RealtimePublisher<DynamixelStateMsg>;
-  rclcpp::Publisher<DynamixelStateMsg>::SharedPtr dxl_state_pub_;
-  std::unique_ptr<StatePublisher> dxl_state_pub_uni_ptr_;
-  DynamixelStateMsg dxl_state_msg_;
-
-  rclcpp::Service<dynamixel_interfaces::srv::GetDataFromDxl>::SharedPtr get_dxl_data_srv_;
-  void get_dxl_data_srv_callback(
-    const std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Request> request,
-    std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Response> response);
-
-  rclcpp::Service<dynamixel_interfaces::srv::SetDataToDxl>::SharedPtr set_dxl_data_srv_;
-  void set_dxl_data_srv_callback(
-    const std::shared_ptr<dynamixel_interfaces::srv::SetDataToDxl::Request> request,
-    std::shared_ptr<dynamixel_interfaces::srv::SetDataToDxl::Response> response);
-
-  rclcpp::Service<dynamixel_interfaces::srv::RebootDxl>::SharedPtr reboot_dxl_srv_;
-  void reboot_dxl_srv_callback(
-    const std::shared_ptr<dynamixel_interfaces::srv::RebootDxl::Request> request,
-    std::shared_ptr<dynamixel_interfaces::srv::RebootDxl::Response> response);
-
-  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr set_dxl_torque_srv_;
-  void set_dxl_torque_srv_callback(
-    const std::shared_ptr<std_srvs::srv::SetBool::Request> request,
-    std::shared_ptr<std_srvs::srv::SetBool::Response> response);
-
-  rclcpp::Service<dynamixel_interfaces::srv::GetDataFromDxl>::SharedPtr get_dxl_error_summary_srv_;
-  void get_dxl_error_summary_srv_callback(
-    const std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Request> request,
-    std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Response> response);
 
   void initRevoluteToPrismaticParam();
 
@@ -348,49 +232,32 @@ private:
 
   double prismaticToRevolute(double prismatic_value);
 
-  /**
-   * @brief Get a formatted error summary for a specific Dynamixel ID
-   * @param id The Dynamixel ID
-   * @return A string containing the error summary
-   */
-  std::string getErrorSummary(uint8_t id) const;
+  detail::TransmissionMapping state_mapping_;
+  detail::TransmissionMapping command_mapping_;
+  std::vector<detail::SensorBinding> sensor_bindings_;
 
-  /**
-   * @brief Get error summaries for all Dynamixel IDs
-   * @return A string containing error summaries for all Dynamixels
-   */
-  std::string getAllErrorSummaries() const;
-
-  void MapInterfaces(
-    size_t outer_size,
-    size_t inner_size,
-    std::vector<HandlerVarType> & outer_handlers,
-    std::vector<HandlerVarType> & inner_handlers,
-    const std::vector<std::vector<double>> & matrix,
-    const std::unordered_map<std::string, std::vector<std::string>> & iface_map,
-    const std::string & conversion_iface = "",
-    const std::string & conversion_name = "",
-    std::function<double(double)> conversion = nullptr);
-
-  // Move dxl_comm_ to the end for safe destruction order
+  // Destruction order matters. Release the bus before its bound data.
   std::shared_ptr<Dynamixel> dxl_comm_;
 };
 
-// Conversion maps between ROS2 and Dynamixel interface names
 inline const std::unordered_map<std::string, std::vector<std::string>> ros2_to_dxl_cmd_map = {
   {hardware_interface::HW_IF_POSITION, {"Goal Position"}},
   {hardware_interface::HW_IF_VELOCITY, {"Goal Velocity"}},
-  {hardware_interface::HW_IF_EFFORT, {"Goal Current"}}
+  {hardware_interface::HW_IF_EFFORT, {"Goal Current"}},
+  {hardware_interface::HW_IF_PROPORTIONAL_GAIN, {"MIT P Gain"}},
+  {hardware_interface::HW_IF_DERIVATIVE_GAIN, {"MIT D Gain"}},
+  {hardware_interface::HW_IF_FEEDFORWARD, {"Current Offset"}}
 };
 
-// Mapping for Dynamixel command interface names to ROS2 state interface names
 inline const std::unordered_map<std::string, std::vector<std::string>> dxl_to_ros2_cmd_map = {
   {"Goal Position", {hardware_interface::HW_IF_POSITION}},
   {"Goal Velocity", {hardware_interface::HW_IF_VELOCITY}},
-  {"Goal Current", {hardware_interface::HW_IF_EFFORT}}
+  {"Goal Current", {hardware_interface::HW_IF_EFFORT}},
+  {"MIT P Gain", {hardware_interface::HW_IF_PROPORTIONAL_GAIN}},
+  {"MIT D Gain", {hardware_interface::HW_IF_DERIVATIVE_GAIN}},
+  {"Current Offset", {hardware_interface::HW_IF_FEEDFORWARD}}
 };
 
-// Mapping for ROS2 state interface names to Dynamixel state interface names
 inline const std::unordered_map<std::string, std::vector<std::string>> ros2_to_dxl_state_map = {
   {hardware_interface::HW_IF_POSITION, {"Present Position"}},
   {hardware_interface::HW_IF_VELOCITY, {"Present Velocity"}},

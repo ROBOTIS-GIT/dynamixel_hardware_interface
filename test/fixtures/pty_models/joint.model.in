@@ -1,0 +1,28 @@
+[unit info]
+Data Name	value	unit	Sign Type	Offset
+Present Position	0.000095873799242852576	raw	signed	0.0
+Goal Position	0.000095873799242852576	raw	signed	0.0
+Current Offset	0.01	raw	signed	0.0
+MIT P Gain	0.1	raw	signed	0.0
+MIT D Gain	0.01	raw	signed	0.0
+Shutdown 0	1.0	raw	unsigned	0.0
+[control table]
+Address	Size	Data Name
+0	2	Model Number
+2	4	Model Information
+6	1	Firmware Version
+7	1	ID
+10	1	Drive Mode
+11	1	Operating Mode
+19	1	Shutdown 0
+28	1	Torque Enable
+36	1	Error Code
+40	4	Goal Position
+46	2	Current Offset
+48	2	MIT P Gain
+50	2	MIT D Gain
+54	4	Present Position
+200	2	Indirect Address Read
+300	1	Indirect Data Read
+400	2	Indirect Address Write
+500	1	Indirect Data Write
