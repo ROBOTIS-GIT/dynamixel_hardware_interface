@@ -47,6 +47,8 @@ class MotorEmulator
 public:
   std::atomic<bool> alert{false}, absent{false}, torque_stuck_on{false};
   std::atomic<unsigned> reboots{0}, torque_on{0}, packets{0};
+  std::atomic<unsigned> torque_off{0}, torque_reads{0};
+  std::atomic<bool> drop_next_on_ack{false};
   std::atomic<uint32_t> position{2048};
   std::atomic<uint16_t> model_override{0};
   std::atomic<int> drop_address{-1};
@@ -161,7 +163,11 @@ private:
             continue;
           }
           registers_[6] = 1;
-          if (torque_stuck_on) {registers_[joint_model_ ? 28 : 64] = 1;}
+          if (address == (joint_model_ ? 28u : 64u)) {
+            ++torque_reads;
+            if (torque_stuck_on) {registers_[address] = 1;}
+            torque_enabled = registers_[address] != 0;
+          }
           registers_[70] = alert ? 4 : 0;
           registers_[36] = alert ? 4 : 0;
           const uint32_t pos = position;
@@ -175,9 +181,13 @@ private:
           if (address + p.size() - 12 <= 1024) {
             std::copy(p.begin() + 10, p.end() - 2, registers_.begin() + address);
           }
-          if (address == (joint_model_ ? 28u : 64u)) {torque_enabled = p[10] != 0;}
+          if (address == (joint_model_ ? 28u : 64u)) {
+            torque_enabled = p[10] != 0;
+            if (!p[10]) {++torque_off;}
+          }
           if (address == (joint_model_ ? 28u : 64u) && p[10]) {
             ++torque_on;
+            if (drop_next_on_ack.exchange(false)) {continue;}
             if (joint_model_) {
               neutral_before_on = registers_[46] == 0 && registers_[47] == 0 &&
                 registers_[48] == 0 && registers_[49] == 0 &&
@@ -345,7 +355,8 @@ public:
   std::atomic<bool> allowed{true};
   std::atomic<bool> transmit{true};
   std::atomic<int64_t> deadline_offset_ns{250000000};
-  explicit PermitPublisher(const std::string & topic)
+  explicit PermitPublisher(const std::string & topic, int64_t lifetime_ns = 250000000)
+  : deadline_offset_ns(lifetime_ns)
   {
     node_ = std::make_shared<rclcpp::Node>("recovery_permit_fixture");
     publisher_ = node_->create_publisher<std_msgs::msg::UInt64>(topic, 1);
@@ -369,8 +380,28 @@ private:
   std::thread worker_;
 };
 
-void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false)
+Callback activateWhileLocked(
+  dhi::DynamixelHardware & hardware, const rclcpp_lifecycle::State & state,
+  std::shared_mutex & mutex)
 {
+  std::shared_lock<std::shared_mutex> lock(mutex);
+  auto attempt = std::async(std::launch::async, [&]() {return hardware.on_activate(state);});
+  const auto status = attempt.wait_for(std::chrono::seconds(2));
+  lock.unlock();
+  EXPECT_EQ(status, std::future_status::ready);
+  return attempt.get();
+}
+
+enum class RearmFault : uint8_t
+{
+  None, Readback, CommandReply, PositionReply, Alert, Expired, Busy, Hold
+};
+
+void testRearm(bool startup, RearmFault fault = RearmFault::None)
+{
+  const bool fail_readback = fault == RearmFault::Readback;
+  const bool expire = fault == RearmFault::Expired;
+  const bool hold = fault == RearmFault::Hold;
   if (!rclcpp::ok()) {rclcpp::init(0, nullptr);}
   const std::string topic =
     fail_readback ? "/recovery_test/readback_permit" : "/recovery_test/rearm_permit";
@@ -390,6 +421,7 @@ void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false
     {"optimized_sync_read_rx_timeout_us", "50000"},
     {"recovery_permit_topic", topic}};
   info.hardware_parameters["recovery_rearm_mode"] = startup ? "startup" : "damping";
+  if (hold) {info.hardware_parameters["error_timeout_ms"] = "2";}
   hardware_interface::ComponentInfo joint;
   joint.name = "joint";
   joint.type = "joint";
@@ -426,15 +458,28 @@ void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false
     }
   }
   const rclcpp_lifecycle::State state(1, "unconfigured");
+  if (hold) {
+    ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
+    motor.drop_optimized = true;
+    const auto period = rclcpp::Duration::from_seconds(.001);
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_EQ(hardware.write(rclcpp::Time(0), period), hardware_interface::return_type::OK);
+      ASSERT_EQ(hardware.read(rclcpp::Time(0), period),
+        i == 0 ? hardware_interface::return_type::OK : hardware_interface::return_type::ERROR);
+    }
+    motor.drop_optimized = false;
+  }
+  const auto previous_ons = motor.torque_on.load();
+  const auto previous_requests = motor.optimized_read_requests.load();
   ASSERT_EQ(hardware.on_error(state), Callback::SUCCESS);
   motor.support_optimized = false;
   EXPECT_EQ(hardware.on_configure(state), Callback::FAILURE);
-  EXPECT_EQ(motor.torque_on, 0u);
+  EXPECT_EQ(motor.torque_on, previous_ons);
   motor.support_optimized = true;
   ASSERT_EQ(hardware.on_configure(state), Callback::SUCCESS);
   EXPECT_EQ(hardware.on_activate(state), Callback::FAILURE);
-  EXPECT_EQ(motor.torque_on, 0u);
-  PermitPublisher permit(topic);
+  EXPECT_EQ(motor.torque_on, previous_ons);
+  PermitPublisher permit(topic, expire ? 85000000 : 250000000);
   auto gate = dhi::RecoveryGate::acquire(topic);
   for (int i = 0; i < 200 && !gate->valid(dhi::diagnostics::steadyNowNs()); ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -442,9 +487,38 @@ void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false
   ASSERT_TRUE(gate->valid(dhi::diagnostics::steadyNowNs()));
   if (startup) {motor.drop_address = 40;}  // Goal Position readback is not required.
   if (fail_readback) {motor.drop_address = startup ? 28 : 50;}
-  motor.drop_next_reply = lose_reply;
+  motor.position = 4096;
+  motor.drop_next_reply = fault == RearmFault::CommandReply;
+  motor.drop_next_read = fault == RearmFault::PositionReply;
+  motor.slot_error = fault == RearmFault::Alert ? 0x80 : 0;
+  if (expire) {
+    permit.transmit = false;
+    motor.drop_next_on_ack = true;
+  }
+  if (fault == RearmFault::Busy) {
+    ASSERT_FALSE(commands.empty());
+    EXPECT_EQ(activateWhileLocked(hardware, state, commands.front()->get_mutex()), Callback::ERROR);
+    EXPECT_EQ(motor.torque_on.load(), 1u);
+    EXPECT_EQ(motor.torque_off.load(), 1u);
+    EXPECT_FALSE(motor.torque_enabled.load());
+    return;
+  }
   const auto result = hardware.on_activate(state);
-  if (lose_reply) {
+  if (expire) {
+    EXPECT_EQ(result, Callback::ERROR);
+    EXPECT_FALSE(gate->valid(dhi::diagnostics::steadyNowNs()));
+    EXPECT_EQ(motor.torque_on.load(), 1u);
+    EXPECT_EQ(motor.torque_off.load(), 1u);
+    EXPECT_FALSE(motor.torque_enabled.load());
+    return;
+  }
+  if (fault == RearmFault::PositionReply || fault == RearmFault::Alert) {
+    EXPECT_EQ(result, Callback::ERROR);
+    EXPECT_EQ(motor.optimized_writes.load(), startup ? 0u : 1u);
+    EXPECT_EQ(motor.torque_on.load(), 0u);
+    return;
+  }
+  if (fault == RearmFault::CommandReply) {
     EXPECT_EQ(result, Callback::ERROR);
     EXPECT_EQ(motor.optimized_writes.load(), 1u);
     EXPECT_EQ(motor.torque_on.load(), 0u);
@@ -458,9 +532,14 @@ void testRearm(bool fail_readback, bool startup = false, bool lose_reply = false
     return;
   }
   ASSERT_EQ(result, Callback::SUCCESS);
-  EXPECT_EQ(motor.torque_on, 1u);
+  EXPECT_EQ(motor.torque_on, previous_ons + 1);
+  EXPECT_EQ(motor.optimized_read_requests.load(), previous_requests + (startup || hold ? 1 : 0));
   if (startup) {
     EXPECT_TRUE(motor.startup_before_on);
+    const auto frame = motor.lastOptimizedCommand();
+    ASSERT_GE(frame.size(), 4u);
+    EXPECT_EQ(std::vector<uint8_t>(frame.begin(), frame.begin() + 4),
+      std::vector<uint8_t>({0, 16, 0, 0}));
     EXPECT_EQ(commands[1]->get_optional(), 0.0);
     EXPECT_EQ(commands[2]->get_optional(), 0.0);
     EXPECT_EQ(commands[3]->get_optional(), 0.0);
@@ -491,22 +570,50 @@ TEST(RecoveryRearm, DampingIsWrittenBeforeTorqueAndStaleCommandsAreClamped)
 
 TEST(RecoveryRearm, FailedDampingReadbackPreventsTorqueOn)
 {
-  testRearm(true);
+  testRearm(false, RearmFault::Readback);
 }
 
 TEST(RecoveryRearm, StartupRestoresInitialCommandsWithoutGoalReadbackOrDampingLatch)
 {
-  testRearm(false, true);
+  testRearm(true);
 }
 
 TEST(RecoveryRearm, StartupTorqueReadbackFailureRollsBackTorque)
 {
-  testRearm(true, true);
+  testRearm(true, RearmFault::Readback);
 }
 
 TEST(RecoveryRearm, NoAutomaticCommandReplayDuringRecovery)
 {
-  testRearm(false, true, true);
+  testRearm(true, RearmFault::CommandReply);
+}
+
+TEST(RecoveryRearm, MissingFreshPositionPreventsStartupCommand)
+{
+  testRearm(true, RearmFault::PositionReply);
+}
+
+TEST(RecoveryRearm, OptimizedDeviceAlertPreventsDampingTorque)
+{
+  testRearm(false, RearmFault::Alert);
+}
+
+TEST(RecoveryRearm, ExpiredPermitBlocksTorqueRetryAfterLostAcknowledgement)
+{
+  testRearm(false, RearmFault::Expired);
+  testRearm(true, RearmFault::Expired);
+}
+
+TEST(RecoveryRearm, FreshSampleIsRequiredToResumeAfterAWriteHold)
+{
+  testRearm(false, RearmFault::Hold);
+  testRearm(true, RearmFault::Hold);
+}
+
+TEST(RecoveryRearm, CommandPublicationFailureDisablesTorque)
+{
+  testRearm(false, RearmFault::Busy);
+  testRearm(true, RearmFault::Busy);
 }
 
 TEST(RecoveryPermit, DelayedOrForeignClockDeadlineCannotRenewPermission)
@@ -676,6 +783,73 @@ protected:
     EXPECT_FALSE(motor.torque_enabled.load());
   }
 };
+
+TEST_F(RuntimeState, FailedPublicationVerifiesTorqueOffBeforeRetry)
+{
+  const auto states = hardware.on_export_state_interfaces();
+  ASSERT_FALSE(states.empty());
+  const rclcpp_lifecycle::State state(2, "inactive");
+  const auto reads = motor.torque_reads.load();
+  EXPECT_EQ(activateWhileLocked(hardware, state, states.front()->get_mutex()), Callback::ERROR);
+  EXPECT_EQ(motor.torque_on.load(), 1u);
+  EXPECT_EQ(motor.torque_off.load(), 1u);
+  EXPECT_EQ(motor.torque_reads.load(), reads + 1);
+  EXPECT_FALSE(motor.torque_enabled.load());
+  ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
+  EXPECT_EQ(motor.torque_on.load(), 2u);
+  EXPECT_EQ(hardware.on_deactivate(state), Callback::SUCCESS);
+}
+
+TEST_F(RuntimeState, UnconfirmedTorqueOffBlocksActivationUntilReconfigured)
+{
+  const auto commands = hardware.on_export_command_interfaces();
+  ASSERT_FALSE(commands.empty());
+  const rclcpp_lifecycle::State state(2, "inactive");
+  motor.torque_stuck_on = true;
+  ASSERT_EQ(activateWhileLocked(hardware, state, commands.front()->get_mutex()), Callback::ERROR);
+  EXPECT_EQ(motor.torque_off.load(), 1u);
+  EXPECT_TRUE(motor.torque_enabled.load());
+  EXPECT_EQ(hardware.on_activate(state), Callback::FAILURE);
+  EXPECT_EQ(hardware.on_configure(state), Callback::FAILURE);
+  EXPECT_EQ(motor.torque_on.load(), 1u);
+  motor.torque_stuck_on = false;
+  ASSERT_EQ(hardware.on_configure(state), Callback::SUCCESS);
+  EXPECT_FALSE(motor.torque_enabled.load());
+  ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
+  EXPECT_EQ(motor.torque_on.load(), 2u);
+  EXPECT_EQ(hardware.on_deactivate(state), Callback::SUCCESS);
+}
+
+TEST(ReadOnlyStartup, RejectsImplicitOrExplicitTorqueBeforePortTraffic)
+{
+  if (!rclcpp::ok()) {rclcpp::init(0, nullptr);}
+  MotorEmulator motor(true);
+  auto node = std::make_shared<rclcpp::Node>("readonly_fixture");
+  auto executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+  hardware_interface::HardwareComponentParams params;
+  params.clock = node->get_clock();
+  params.executor = executor;
+  auto & info = params.hardware_info;
+  info.name = "readonly_fixture";
+  info.type = "system";
+  info.hardware_parameters = {{"number_of_joints", "0"}, {"number_of_transmissions", "1"},
+    {"port_name", motor.path}, {"baud_rate", "115200"}, {"dynamixel_model_paths", TEST_PTY_MODELS},
+    {"optimized_read_only", "true"}};
+  hardware_interface::ComponentInfo gpio;
+  gpio.type = "gpio";
+  gpio.name = "motor";
+  hardware_interface::InterfaceInfo position;
+  position.name = "Present Position";
+  gpio.state_interfaces = {position};
+  for (const auto & type : {"dxl", "sensor"}) {
+    gpio.parameters = {{"ID", "1"}, {"type", type}};
+    if (std::string(type) == "sensor") {gpio.parameters["Torque Enable"] = "1";}
+    info.gpios = {gpio};
+    dhi::DynamixelHardware hardware;
+    EXPECT_EQ(hardware.init(params), Callback::ERROR);
+    EXPECT_EQ(motor.packets.load(), 0u);
+  }
+}
 
 TEST_F(RuntimeState, StartupRetriesOneLostReplyBeforeEnabling)
 {

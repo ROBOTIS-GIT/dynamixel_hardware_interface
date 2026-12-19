@@ -708,24 +708,56 @@ DxlError Dynamixel::SetMultiDxlWrite()
 
 DxlError Dynamixel::DynamixelEnable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr)
 {
-  for (auto p : comm_id_id_arr) {
-    uint8_t comm_id = p.first;
-    uint8_t id = p.second;
-    if (dxl_info_.CheckDxlControlItem(comm_id, id, "Torque Enable") == false) {
+  return DynamixelEnable(comm_id_id_arr, {});
+}
+
+DxlError Dynamixel::DynamixelEnable(
+  const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr,
+  const std::function<bool()> & permit)
+{
+  for (const auto & device : comm_id_id_arr) {
+    const auto comm_id = device.first;
+    const auto id = device.second;
+    uint16_t addr = 0;
+    uint8_t size = 0;
+    if (!dxl_info_.GetDxlControlItem(comm_id, id, "Torque Enable", addr, size)) {
       continue;
     }
-    if (torque_state_[{comm_id, id}] == TORQUE_OFF) {
-      if (WriteItem(comm_id, id, "Torque Enable", TORQUE_ON) < 0) {
+    if (torque_state_[device] == TORQUE_OFF) {
+      if (writeItemWithRetry({comm_id, id}, {addr, size}, TORQUE_ON, permit) != DxlError::OK) {
         fprintf(
           stderr, "[comm_id:%03d][ID:%03d] Cannot write \"Torque On\" command!\n", comm_id,
           id);
         return DxlError::ITEM_WRITE_FAIL;
       }
-      torque_state_[{comm_id, id}] = TORQUE_ON;
+      torque_state_[device] = TORQUE_ON;
       fprintf(stderr, "[comm_id:%03d][ID:%03d] Torque ON\n", comm_id, id);
     }
   }
   return DxlError::OK;
+}
+
+bool Dynamixel::DisableTorqueAndVerify(const std::vector<std::pair<uint8_t, uint8_t>> & devices)
+{
+  // A lost Torque ON acknowledgement can leave the cache at OFF.
+  for (const auto & [comm_id, id] : devices) {
+    if (dxl_info_.CheckDxlControlItem(comm_id, id, "Torque Enable")) {
+      WriteItem(comm_id, id, "Torque Enable", TORQUE_OFF);
+    }
+  }
+  bool confirmed = true;
+  for (const auto & device : devices) {
+    const auto & [comm_id, id] = device;
+    if (!dxl_info_.CheckDxlControlItem(comm_id, id, "Torque Enable")) {continue;}
+    uint32_t enabled = TORQUE_ON;
+    if (ReadItem(comm_id, id, "Torque Enable", enabled) != DxlError::OK || enabled != TORQUE_OFF) {
+      fprintf(stderr, "[comm_id:%03d][ID:%03d] Cannot confirm Torque OFF\n", comm_id, id);
+      confirmed = false;
+    } else {
+      torque_state_[device] = TORQUE_OFF;
+    }
+  }
+  return confirmed;
 }
 
 DxlError Dynamixel::DynamixelDisable(
@@ -772,10 +804,24 @@ DxlError Dynamixel::WriteItem(
   uint8_t comm_id, uint8_t id, uint16_t addr, uint8_t size,
   uint32_t data)
 {
+  return writeItemWithRetry({comm_id, id}, {addr, size}, data, {});
+}
+
+DxlError Dynamixel::writeItemWithRetry(
+  DynamixelInfo::DeviceAddress device, RegisterAddress item, uint32_t data,
+  const std::function<bool()> & permit)
+{
+  const auto [comm_id, id] = device;
+  const auto [addr, size] = item;
   for (int i = 0; i < MAX_COMM_RETRIES; i++) {
     int dxl_comm_result = COMM_TX_FAIL;
     uint8_t dxl_error = 0;
 
+    if (permit && !permit()) {
+      fprintf(stderr, "[comm_id:%03d][ID:%03d] Recovery permit expired before Torque ON\n",
+        comm_id, id);
+      return DxlError::ITEM_WRITE_FAIL;
+    }
     if (size == 1) {
       dxl_comm_result =
         packet_handler_->write1ByteTxRx(

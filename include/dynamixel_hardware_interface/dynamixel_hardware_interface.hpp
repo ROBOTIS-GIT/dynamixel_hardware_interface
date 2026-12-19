@@ -153,6 +153,7 @@ private:
   rclcpp::Duration read_error_duration_{0, 0};
   bool is_read_in_error_{false};
   bool hardware_started_{false};
+  bool torque_off_unconfirmed_{false};
   bool optimized_sync_read_rx_time_valid_{false};
   bool optimized_sync_read_nominal_period_valid_{false};
   double optimized_sync_read_nominal_period_usec_{0.0};
@@ -179,6 +180,8 @@ private:
   hardware_interface::CallbackReturn start(StartMode mode);
   bool exchangeAtStartup(InitialRequest request, StartupBudget & budget);
 
+  bool confirmTorqueOff();
+  hardware_interface::CallbackReturn rollbackActivation(const std::string & reason);
   hardware_interface::CallbackReturn stop();
 
   DxlError CheckError(DxlError dxl_comm_err);
