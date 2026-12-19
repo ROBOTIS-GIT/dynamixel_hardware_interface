@@ -112,9 +112,6 @@ struct HealthFrame
   bool read_attempted{false};
   bool write_attempted{false};
   bool recovery_enabled{false};
-  bool recovery_rearm_supported{false};
-  bool recovery_damping_active{false};
-  bool recovery_startup_active{false};
 };
 
 // One producer and one consumer exchange slots atomically. Only the latest frame is kept.
@@ -282,12 +279,6 @@ public:
   void baudRate(int baud_rate) noexcept {state_.baud_rate = baud_rate;}
   void busProtocol(BusProtocol protocol) noexcept {state_.bus_protocol = protocol;}
   void recoveryEnabled(bool enabled) noexcept {state_.recovery_enabled = enabled;}
-  void recoveryState(bool supported, bool active, bool startup_active = false) noexcept
-  {
-    state_.recovery_rearm_supported = supported;
-    state_.recovery_damping_active = active;
-    state_.recovery_startup_active = startup_active;
-  }
 
   void failure(const char * detail, int64_t now_ns) noexcept
   {

@@ -28,7 +28,6 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "dynamixel_hardware_interface/interface_mapping.hpp"
-#include "dynamixel_hardware_interface/recovery_gate.hpp"
 #include "ament_index_cpp/get_package_share_path.hpp"
 
 #include "hardware_interface/handle.hpp"
@@ -110,21 +109,6 @@ private:
   bool prepareRecovery();
   bool recovery_enabled_{false};
   bool recovery_required_{false};
-  bool recovery_prepared_{false};
-  bool recovery_auto_rearm_{false};
-  bool recovery_damping_active_{false};
-  bool recovery_startup_mode_{false};
-  bool recovery_startup_active_{false};
-  double recovery_damping_gain_{3.0};
-  std::shared_ptr<RecoveryGate> recovery_gate_;
-  struct DampingTarget {double * position; double * goal; double * current; double * kp;
-    double * kd;};
-  std::vector<DampingTarget> damping_targets_;
-  void bindRecoveryDamping();
-  bool applyRecoveryDamping() noexcept;
-  bool recoveryPermitValid() const noexcept;
-  hardware_interface::CallbackReturn rearmRecoveryDamping();
-  hardware_interface::CallbackReturn rearmRecoveryStartup();
   void setupDiagnostics();
   void recordStartupDiagnostics();
   void bindDiagnostics();
@@ -169,7 +153,6 @@ private:
   double conversion_slope_{0.0};
   double conversion_intercept_{0.0};
 
-  enum class StartMode : uint8_t { Activation, Recovery };
   enum class InitialRequest : uint8_t { Position, Command };
   struct StartupBudget
   {
@@ -177,7 +160,7 @@ private:
     bool require_optimized{false};
     bool retry_available{false};
   };
-  hardware_interface::CallbackReturn start(StartMode mode);
+  hardware_interface::CallbackReturn start();
   bool exchangeAtStartup(InitialRequest request, StartupBudget & budget);
 
   bool confirmTorqueOff();

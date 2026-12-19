@@ -5,7 +5,7 @@ Changelog for package dynamixel_hardware_interface
 2.0.0 (2026-12-16)
 ------------------
 * Added Optimized Sync Read, read-after-write and DYNAMIXEL HUB support with DYNAMIXEL SDK 5.0.0 or later
-* Added per-device diagnostics, startup error reporting and recovery for communication failures
+* Added per-device diagnostics, startup error reporting and communication recovery without automatic torque enable
 * Added project model directories with checks for missing files and duplicate model numbers
 * Removed duplicate XC430 entries from the built-in index without changing the available models
 * Switched to shared state and command interfaces on ROS 2 Jazzy. Rebuild direct C++ consumers

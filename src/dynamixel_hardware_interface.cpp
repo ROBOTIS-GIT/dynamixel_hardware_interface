@@ -104,36 +104,20 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
 
 hardware_interface::CallbackReturn DynamixelHardware::initializeHardware()
 {
-  const auto recovery = info_.hardware_parameters.find("recovery_enabled");
-  recovery_enabled_ = recovery != info_.hardware_parameters.end() &&
+  const auto & params = info_.hardware_parameters;
+  const auto recovery = params.find("recovery_enabled");
+  recovery_enabled_ = recovery != params.end() &&
     (recovery->second == "true" || recovery->second == "1");
   if (health_channel_) {health_channel_->recoveryEnabled(recovery_enabled_);}
-  const auto rearm = info_.hardware_parameters.find("recovery_auto_rearm");
-  recovery_auto_rearm_ = recovery_enabled_ && rearm != info_.hardware_parameters.end() &&
-    (rearm->second == "true" || rearm->second == "1");
-  const auto mode = info_.hardware_parameters.find("recovery_rearm_mode");
-  if (mode != info_.hardware_parameters.end()) {
-    if (mode->second != "startup" && mode->second != "damping") {
-      throw std::invalid_argument("recovery_rearm_mode must be startup or damping");
-    }
-    recovery_startup_mode_ = mode->second == "startup";
+  const auto rearm = params.find("recovery_auto_rearm");
+  if ((rearm != params.end() && rearm->second != "false" && rearm->second != "0") ||
+    params.count("recovery_rearm_mode") || params.count("recovery_damping_gain") ||
+    params.count("recovery_permit_topic"))
+  {
+    throw std::invalid_argument(
+            "Automatic rearming is unsupported. Remove recovery_auto_rearm, recovery_rearm_mode, "
+            "recovery_damping_gain and recovery_permit_topic.");
   }
-  if (recovery_auto_rearm_) {
-    if (!recovery_startup_mode_) {
-      const auto gain = info_.hardware_parameters.find("recovery_damping_gain");
-      if (gain == info_.hardware_parameters.end()) {
-        throw std::invalid_argument("recovery_damping_gain must be explicit for auto rearm");
-      }
-      recovery_damping_gain_ = std::stod(gain->second);
-      if (!std::isfinite(recovery_damping_gain_) || recovery_damping_gain_ <= 0 ||
-        recovery_damping_gain_ > 5.0)
-      {throw std::invalid_argument("recovery_damping_gain must be in (0, 5]");}
-    }
-    const auto topic = info_.hardware_parameters.find("recovery_permit_topic");
-    recovery_gate_ = RecoveryGate::acquire(topic == info_.hardware_parameters.end() ?
-        "/ai_sapiens/recovery/permit" : topic->second);
-  }
-  if (health_channel_) {health_channel_->recoveryState(recovery_auto_rearm_, false);}
   if (info_.hardware_parameters.find("number_of_joints") == info_.hardware_parameters.end()) {
     RCLCPP_ERROR_STREAM(
       logger_,
@@ -937,11 +921,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_error(const rclcpp_life
 {
   // The controller manager calls this with the async worker paused. Avoid blocking I/O.
   if (recovery_enabled_) {recovery_required_ = true;}
-  recovery_damping_active_ = false;
-  recovery_startup_active_ = false;
-  recovery_prepared_ = false;
   if (health_channel_) {
-    health_channel_->recoveryState(recovery_auto_rearm_, false);
     health_channel_->phase(diagnostics::Phase::Failed, diagnostics::steadyNowNs());
   }
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -950,7 +930,6 @@ hardware_interface::CallbackReturn DynamixelHardware::on_error(const rclcpp_life
 hardware_interface::CallbackReturn DynamixelHardware::on_cleanup(const rclcpp_lifecycle::State &)
 {
   if (recovery_enabled_) {recovery_required_ = true;}
-  recovery_prepared_ = false;
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
@@ -986,7 +965,6 @@ hardware_interface::CallbackReturn DynamixelHardware::on_configure(const rclcpp_
 
 bool DynamixelHardware::prepareRecovery()
 {
-  recovery_prepared_ = false;
   if (!dxl_comm_ || dxl_comm_id_id_.empty() || !virtual_dxl_comm_id_id_.empty() ||
     !sensor_comm_id_id_.empty() || !controller_comm_id_id_.empty())
   {
@@ -1026,10 +1004,6 @@ bool DynamixelHardware::prepareRecovery()
   if (!InitDxlReadItems(true)) {return false;}
   diagnosticStage(diagnostics::Stage::WriteSetup);
   if (!InitDxlWriteItems(true)) {return false;}
-  if (recovery_auto_rearm_ && !dxl_comm_->OptimizedSyncReadConfigured()) {
-    throw std::runtime_error(
-        "Auto rearm denied: optimized protocol configuration was not restored");
-  }
   const auto result = dxl_comm_->ReadConfiguredItemsForRecovery();
   if (health_channel_) {
     health_channel_->read(result, result == DxlError::OK, diagnostics::steadyNowNs(), false, 0);
@@ -1065,56 +1039,9 @@ bool DynamixelHardware::prepareRecovery()
   }
   SyncJointCommandWithStates();
   CalcJointToTransmission();
-  if (recovery_auto_rearm_ && !recovery_startup_mode_) {bindRecoveryDamping();}
   is_read_in_error_ = false;
   read_error_duration_ = rclcpp::Duration(0, 0);
-  recovery_prepared_ = true;
   return true;
-}
-
-void DynamixelHardware::bindRecoveryDamping()
-{
-  damping_targets_.clear();
-  if (torque_enabled_comm_id_id_.size() != dxl_comm_id_id_.size()) {
-    throw std::runtime_error("Auto rearm requires explicit Torque Enable for every motor");
-  }
-  const auto pointer = [](const HandlerVarType & handle, const std::string & name) {
-      const auto it = std::find(handle.interface_name_vec.begin(), handle.interface_name_vec.end(),
-        name);
-      if (it == handle.interface_name_vec.end()) {
-        throw std::runtime_error("Missing recovery damping interface: " + name);
-      }
-      return handle.value_ptr_vec.at(it - handle.interface_name_vec.begin()).get();
-    };
-  for (const auto & command : hdl_trans_commands_) {
-    if (command.interface_name_vec.size() != 4) {
-      throw std::runtime_error("Auto rearm requires all four MIT command interfaces");
-    }
-    const auto state = std::find_if(hdl_trans_states_.begin(), hdl_trans_states_.end(),
-        [&command](const auto & h) {return h.id == command.id && h.comm_id == command.comm_id;});
-    if (state == hdl_trans_states_.end()) {throw std::runtime_error("Missing motor state");}
-    damping_targets_.push_back({pointer(*state, "Present Position"),
-        pointer(command, "Goal Position"), pointer(command, "Current Offset"),
-        pointer(command, "MIT P Gain"), pointer(command, "MIT D Gain")});
-  }
-}
-
-bool DynamixelHardware::applyRecoveryDamping() noexcept
-{
-  if (damping_targets_.empty()) {return false;}
-  for (const auto & target : damping_targets_) {
-    if (!std::isfinite(*target.position)) {return false;}
-    *target.goal = *target.position;
-    *target.current = 0.0;
-    *target.kp = 0.0;
-    *target.kd = recovery_damping_gain_;
-  }
-  return true;
-}
-
-bool DynamixelHardware::recoveryPermitValid() const noexcept
-{
-  return recovery_gate_ && recovery_gate_->valid(diagnostics::steadyNowNs());
 }
 
 bool DynamixelHardware::confirmTorqueOff()
@@ -1129,126 +1056,13 @@ hardware_interface::CallbackReturn DynamixelHardware::rollbackActivation(const s
   const bool confirmed = confirmTorqueOff();
   hardware_started_ = false;
   recovery_required_ = recovery_enabled_;
-  recovery_prepared_ = false;
-  recovery_damping_active_ = false;
-  recovery_startup_active_ = false;
   const auto detail = reason +
     (confirmed ? "; torque OFF confirmed" : "; torque OFF could not be confirmed");
   RCLCPP_ERROR(logger_, "Activation failed [%s]: %s", info_.name.c_str(), detail.c_str());
   if (health_channel_) {
-    health_channel_->recoveryState(recovery_auto_rearm_, false);
     health_channel_->failure(detail.c_str(), diagnostics::steadyNowNs());
   }
   return hardware_interface::CallbackReturn::ERROR;
-}
-
-hardware_interface::CallbackReturn DynamixelHardware::rearmRecoveryDamping()
-{
-  if (!recovery_auto_rearm_ || !recovery_prepared_ || !recoveryPermitValid()) {
-    RCLCPP_WARN(logger_, "Recovery activation denied: preparation/permit is missing");
-    return hardware_interface::CallbackReturn::FAILURE;
-  }
-  diagnosticStage(diagnostics::Stage::Activation);
-  try {
-    dxl_comm_->ResetOptimizedSyncReadPipeline();
-    // A write hold survives reconfiguration. Require a fresh reply before priming that port.
-    if (dxl_comm_->OptimizedWriteHeld()) {
-      StartupBudget budget{std::chrono::steady_clock::now(), true, false};
-      if (!exchangeAtStartup(InitialRequest::Position, budget)) {
-        return rollbackActivation("no valid optimized sample after write hold");
-      }
-    }
-    auto result = CheckError(dxl_comm_->ReadConfiguredItemsForRecovery());
-    if (result != DxlError::OK) {
-      return rollbackActivation("state snapshot: " + Dynamixel::DxlErrorToString(result));
-    }
-    if (!applyRecoveryDamping()) {return rollbackActivation("non-finite damping position");}
-    for (const auto & device : dxl_comm_id_id_) {
-      uint32_t mode = 0, torque = 1;
-      result = dxl_comm_->ReadItem(device.first, device.second, "Operating Mode", mode);
-      if (result != DxlError::OK || mode != 6) {
-        return rollbackActivation("ID " + std::to_string(device.second) + " Operating Mode=" +
-          std::to_string(mode) + ": " + Dynamixel::DxlErrorToString(result));
-      }
-      result = dxl_comm_->ReadItem(device.first, device.second, "Torque Enable", torque);
-      if (result != DxlError::OK || torque != 0) {
-        return rollbackActivation("ID " + std::to_string(device.second) + " Torque Enable=" +
-          std::to_string(torque) + ": " + Dynamixel::DxlErrorToString(result));
-      }
-    }
-    if (!recoveryPermitValid()) {return rollbackActivation("permit expired before neutral write");}
-    result = dxl_comm_->WriteConfiguredItemsForRecovery();
-    if (result != DxlError::OK) {
-      return rollbackActivation("neutral write/readback: " + Dynamixel::DxlErrorToString(result));
-    }
-    if (!recoveryPermitValid()) {return rollbackActivation("permit expired before prime write");}
-    result = dxl_comm_->WriteMultiDxlData();
-    if (result != DxlError::OK) {
-      return rollbackActivation("optimized prime write: " + Dynamixel::DxlErrorToString(result));
-    }
-    result = CheckError(readWithDiagnostics(dxl_comm_->GetOptimizedSyncReadRxTimeoutMs()));
-    if (result != DxlError::OK) {
-      return rollbackActivation("optimized response: " + Dynamixel::DxlErrorToString(result));
-    }
-    if (!dxl_comm_->OptimizedStartupStatusOk()) {
-      return rollbackActivation("missing or faulty optimized response");
-    }
-    for (const auto & device : torque_enabled_comm_id_id_) {
-      uint32_t enabled = 0;
-      const auto id = "ID " + std::to_string(device.second);
-      result = dxl_comm_->DynamixelEnable({device}, [this] {return recoveryPermitValid();});
-      if (result != DxlError::OK) {
-        return rollbackActivation(id + " Torque ON: " + Dynamixel::DxlErrorToString(result));
-      }
-      result = dxl_comm_->ReadItem(device.first, device.second, "Torque Enable", enabled);
-      if (result != DxlError::OK || enabled != 1) {
-        return rollbackActivation(id + " Torque ON readback=" + std::to_string(enabled) + ": " +
-          Dynamixel::DxlErrorToString(result));
-      }
-      if (!recoveryPermitValid()) {
-        return rollbackActivation(id + " permit expired after Torque ON");
-      }
-    }
-    recovery_required_ = false;
-    recovery_prepared_ = false;
-    recovery_damping_active_ = true;
-    hardware_started_ = true;
-    return hardware_interface::CallbackReturn::SUCCESS;
-  } catch (const std::exception & error) {
-    return rollbackActivation(error.what());
-  }
-}
-
-hardware_interface::CallbackReturn DynamixelHardware::rearmRecoveryStartup()
-{
-  if (!recovery_auto_rearm_ || !recovery_prepared_ || !recoveryPermitValid()) {
-    RCLCPP_WARN(logger_, "Recovery startup denied: preparation/permit is missing");
-    return hardware_interface::CallbackReturn::FAILURE;
-  }
-  diagnosticStage(diagnostics::Stage::Activation);
-  try {
-    if (start(StartMode::Recovery) != hardware_interface::CallbackReturn::SUCCESS) {
-      throw std::runtime_error("startup activation failed");
-    }
-    for (const auto & device : torque_enabled_comm_id_id_) {
-      uint32_t enabled = 0;
-      if (!recoveryPermitValid() ||
-        dxl_comm_->ReadItem(device.first, device.second, "Torque Enable",
-          enabled) != DxlError::OK ||
-        enabled != 1)
-      {
-        throw std::runtime_error("Torque ON/permit verification failed for ID " +
-            std::to_string(device.second));
-      }
-    }
-    if (!recoveryPermitValid()) {throw std::runtime_error("permit expired after startup");}
-    recovery_required_ = false;
-    recovery_prepared_ = false;
-    recovery_startup_active_ = true;
-    return hardware_interface::CallbackReturn::SUCCESS;
-  } catch (const std::exception & error) {
-    return rollbackActivation(error.what());
-  }
 }
 
 hardware_interface::CallbackReturn DynamixelHardware::on_activate(
@@ -1259,27 +1073,20 @@ hardware_interface::CallbackReturn DynamixelHardware::on_activate(
     RCLCPP_ERROR(logger_, "Activation denied until configure confirms torque OFF");
     return hardware_interface::CallbackReturn::FAILURE;
   }
+  if (recovery_required_) {
+    RCLCPP_WARN(logger_, "Reload the hardware component before activation after recovery.");
+    return hardware_interface::CallbackReturn::FAILURE;
+  }
   try {
-    hardware_interface::CallbackReturn result;
-    if (recovery_required_) {
-      result = recovery_startup_mode_ ? rearmRecoveryStartup() : rearmRecoveryDamping();
-    } else {
-      diagnosticStage(diagnostics::Stage::Activation);
-      if (health_channel_) {
-        health_channel_->phase(diagnostics::Phase::Activating, diagnostics::steadyNowNs());
-      }
-      result = start(StartMode::Activation);
+    diagnosticStage(diagnostics::Stage::Activation);
+    if (health_channel_) {
+      health_channel_->phase(diagnostics::Phase::Activating, diagnostics::steadyNowNs());
     }
+    const auto result = start();
     if (result == hardware_interface::CallbackReturn::SUCCESS &&
       (!publishExportedStates() || !publishExportedCommands()))
     {
       return rollbackActivation("cannot publish exported interfaces");
-    }
-    if (recovery_damping_active_ || recovery_startup_active_) {
-      if (health_channel_) {
-        health_channel_->recoveryState(true, recovery_damping_active_, recovery_startup_active_);
-      }
-      RCLCPP_INFO(logger_, "Recovery active: %s", recovery_damping_active_ ? "damping" : "startup");
     }
     if (health_channel_ && result != hardware_interface::CallbackReturn::FAILURE) {
       health_channel_->phase(
@@ -1296,13 +1103,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_deactivate(
   [[maybe_unused]] const rclcpp_lifecycle::State & previous_state)
 {
   const auto result = stop();
-  if (recovery_damping_active_ || recovery_startup_active_) {
-    recovery_required_ = true;
-    recovery_damping_active_ = false;
-    recovery_startup_active_ = false;
-  }
   if (health_channel_) {
-    health_channel_->recoveryState(recovery_auto_rearm_, false);
     health_channel_->phase(diagnostics::Phase::Inactive, diagnostics::steadyNowNs());
   }
   return result;
@@ -1350,23 +1151,21 @@ bool DynamixelHardware::exchangeAtStartup(InitialRequest request, StartupBudget 
   }
 }
 
-hardware_interface::CallbackReturn DynamixelHardware::start(StartMode mode)
+hardware_interface::CallbackReturn DynamixelHardware::start()
 {
-  const bool recovering = mode == StartMode::Recovery;
   if (health_channel_) {health_channel_->resetTiming();}
   dxl_comm_->ResetByteOutputs();
   const auto start_time = std::chrono::steady_clock::now();
   const bool pipelined =
     dxl_comm_->GetBusProtocol().write == diagnostics::GroupWrite::ReadAfterWrite;
-  StartupBudget budget{start_time, recovering || dxl_comm_->OptimizedSyncReadConfigured(),
-    pipelined && !recovering};
+  StartupBudget budget{start_time, dxl_comm_->OptimizedSyncReadConfigured(), pipelined};
   // Priming returns OK without a sample. Seed position commands from measured positions.
   const auto commands_position = [](const auto & joint) {
       const auto & names = joint.interface_name_vec;
       return std::find(names.begin(), names.end(), hardware_interface::HW_IF_POSITION) !=
              names.end();
     };
-  const bool need_position = recovering ||
+  const bool need_position =
     std::any_of(hdl_joint_commands_.begin(), hdl_joint_commands_.end(), commands_position);
   if (pipelined && need_position && !exchangeAtStartup(InitialRequest::Position, budget)) {
     dxl_comm_->ResetOptimizedSyncReadPipeline();
@@ -1374,7 +1173,6 @@ hardware_interface::CallbackReturn DynamixelHardware::start(StartMode mode)
     return hardware_interface::CallbackReturn::ERROR;
   }
   while (!pipelined) {
-    if (recovering && !recoveryPermitValid()) {return hardware_interface::CallbackReturn::ERROR;}
     const auto read_result = CheckError(readWithDiagnostics(0.0));
     if (read_result == DxlError::OK) {
       break;
@@ -1396,7 +1194,6 @@ hardware_interface::CallbackReturn DynamixelHardware::start(StartMode mode)
 
   CalcJointToTransmission();
 
-  if (recovering && !recoveryPermitValid()) {return hardware_interface::CallbackReturn::ERROR;}
   if (!exchangeAtStartup(InitialRequest::Command, budget)) {
     dxl_comm_->ResetOptimizedSyncReadPipeline();
     RCLCPP_ERROR(logger_, "Initial exchange failed, activation stopped before torque enable");
@@ -1406,14 +1203,7 @@ hardware_interface::CallbackReturn DynamixelHardware::start(StartMode mode)
   if (torque_enabled_comm_id_id_.size() > 0) {
     RCLCPP_INFO_STREAM(logger_, "Enabling torque for Dynamixels");
     for (int i = 0; i < 10; i++) {
-      if (recovering) {
-        for (const auto & device : torque_enabled_comm_id_id_) {
-          const auto result =
-            dxl_comm_->DynamixelEnable({device}, [this] {return recoveryPermitValid();});
-          if (result != DxlError::OK) {return hardware_interface::CallbackReturn::ERROR;}
-        }
-        break;
-      } else if (dxl_comm_->DynamixelEnable(torque_enabled_comm_id_id_) == DxlError::OK) {
+      if (dxl_comm_->DynamixelEnable(torque_enabled_comm_id_id_) == DxlError::OK) {
         break;
       }
       if (i == 9) {
@@ -1483,11 +1273,6 @@ hardware_interface::return_type DynamixelHardware::readCycle(
   if (!no_transfer && read_result != DxlError::OK) {
     (void)publishExportedStates();
   }
-  if ((recovery_damping_active_ || recovery_startup_active_) &&
-    read_result == DxlError::DXL_HARDWARE_ERROR)
-  {
-    return hardware_interface::return_type::ERROR;
-  }
   if (dxl_comm_->DidOptimizedSyncReadAttempt()) {
     optimized_sync_read_last_rx_time_ = optimized_sync_read_start_time;
     optimized_sync_read_rx_time_valid_ = true;
@@ -1543,35 +1328,18 @@ hardware_interface::return_type DynamixelHardware::write(
   [[maybe_unused]] const rclcpp::Time & time, const rclcpp::Duration & period)
 {
   if (recovery_required_) {return hardware_interface::return_type::OK;}
-  if (recovery_startup_active_ &&
-    (!recoveryPermitValid() || !dxl_comm_->OptimizedSyncReadConfigured()))
-  {
-    return hardware_interface::return_type::ERROR;
-  }
-  if (recovery_damping_active_) {
-    if (!recoveryPermitValid() || !dxl_comm_->OptimizedSyncReadConfigured() ||
-      !applyRecoveryDamping())
-    {
+  if (!readExportedCommands()) {
+    if (command_snapshot_deferred_) {
+      RCLCPP_ERROR(logger_, "[%s] Command handles busy for two consecutive writes",
+        info_.name.c_str());
       return hardware_interface::return_type::ERROR;
     }
-    if (!publishExportedCommands()) {return hardware_interface::return_type::ERROR;}
-  } else {
-    if (!readExportedCommands()) {
-      if (recovery_startup_active_) {
-        return hardware_interface::return_type::ERROR;
-      }
-      if (command_snapshot_deferred_) {
-        RCLCPP_ERROR(logger_, "[%s] Command handles busy for two consecutive writes",
-          info_.name.c_str());
-        return hardware_interface::return_type::ERROR;
-      }
-      // A skipped write leaves no fresh reply for the next read.
-      command_snapshot_deferred_ = true;
-      return hardware_interface::return_type::OK;
-    }
-    command_snapshot_deferred_ = false;
-    CalcJointToTransmission();
+    // A skipped write leaves no fresh reply for the next read.
+    command_snapshot_deferred_ = true;
+    return hardware_interface::return_type::OK;
   }
+  command_snapshot_deferred_ = false;
+  CalcJointToTransmission();
 
   if (optimized_sync_read_rx_time_valid_) {
     const double observed_period_usec = period.seconds() * 1000000.0;
@@ -1602,9 +1370,6 @@ hardware_interface::return_type DynamixelHardware::write(
     } else {
       health_channel_->write({write_result, sdk.valid, sdk.result}, diagnostics::steadyNowNs());
     }
-  }
-  if ((recovery_damping_active_ || recovery_startup_active_) && write_result != DxlError::OK) {
-    return hardware_interface::return_type::ERROR;
   }
 
   return hardware_interface::return_type::OK;

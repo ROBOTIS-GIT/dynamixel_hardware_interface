@@ -325,9 +325,6 @@ diagnostic_msgs::msg::DiagnosticArray makeDiagnostics(
   value(bus, "response_capture_scope",
       "first and changed failure shapes; bounded queue; raw ID/error untrusted after CRC failure");
   value(bus, "recovery_prepare_supported", frame.recovery_enabled ? "true" : "false");
-  value(bus, "recovery_rearm_supported", frame.recovery_rearm_supported ? "true" : "false");
-  value(bus, "recovery_damping_active", frame.recovery_damping_active ? "true" : "false");
-  value(bus, "recovery_startup_active", frame.recovery_startup_active ? "true" : "false");
   value(bus, "stage", stageName(frame.stage));
   value(bus, "failure_detail", frame.failure_detail.data());
   number(bus, "target_comm_id", frame.target_comm_id);

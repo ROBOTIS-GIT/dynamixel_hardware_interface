@@ -23,7 +23,6 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
-find_package(std_msgs REQUIRED)
 find_package(Threads REQUIRED)
 
 find_package(dynamixel_sdk 5.0.0 REQUIRED)
@@ -37,7 +36,6 @@ add_library(
   src/dynamixel_hardware_interface.cpp
   src/diagnostic_reporter.cpp
   src/startup_journal.cpp
-  src/recovery_gate.cpp
   src/dynamixel/dynamixel_info.cpp
   src/dynamixel/dynamixel.cpp
 )
@@ -62,7 +60,6 @@ target_link_libraries(${PROJECT_NAME}
   rclcpp_lifecycle::rclcpp_lifecycle
   ${dynamixel_sdk_LIBRARIES}
   ${diagnostic_msgs_TARGETS}
-  ${std_msgs_TARGETS}
   Threads::Threads
 )
 
@@ -164,7 +161,6 @@ ament_export_dependencies(
   pluginlib
   dynamixel_sdk
   diagnostic_msgs
-  std_msgs
   Threads
 )
 

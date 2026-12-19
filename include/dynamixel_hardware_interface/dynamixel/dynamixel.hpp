@@ -283,7 +283,6 @@ public:
   DxlError InitDxlCommForRecovery(uint8_t comm_id, uint8_t id);
   // Capture with torque off during lifecycle transitions only.
   DxlError ReadConfiguredItemsForRecovery();
-  DxlError WriteConfiguredItemsForRecovery();
   DxlError Reboot(uint8_t id);
   void RWDataReset();
 
@@ -367,9 +366,6 @@ public:
   {return use_optimized_sync_read_protocol_ && group_optimized_sync_read_;}
 
   DxlError DynamixelEnable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr);
-  DxlError DynamixelEnable(
-    const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr,
-    const std::function<bool()> & permit);
   bool DisableTorqueAndVerify(const std::vector<std::pair<uint8_t, uint8_t>> & devices);
   DxlError DynamixelDisable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr);
 
@@ -412,10 +408,6 @@ public:
     double offset_value);
 
 private:
-  struct RegisterAddress {uint16_t address; uint8_t size;};
-  DxlError writeItemWithRetry(
-    DynamixelInfo::DeviceAddress device, RegisterAddress item, uint32_t data,
-    const std::function<bool()> & permit);
   DxlError InitDxlCommImpl(uint8_t comm_id, uint8_t id, bool reboot_on_alert);
   bool checkReadType();
   bool checkWriteType();

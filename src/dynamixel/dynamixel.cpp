@@ -471,39 +471,6 @@ DxlError Dynamixel::ReadConfiguredItemsForRecovery()
   return DxlError::OK;
 }
 
-DxlError Dynamixel::WriteConfiguredItemsForRecovery()
-{
-  // Verify the neutral command before enabling torque, even if transmission succeeded.
-  for (const auto & group : write_data_list_) {
-    for (size_t i = 0; i < group.item_name.size(); ++i) {
-      const auto & conversion = group.conversions.at(i);
-      if (!conversion.has_unit) {return DxlError::CANNOT_FIND_CONTROL_ITEM;}
-      const uint32_t raw = conversion.encode(*group.item_data_ptr_vec[i], {group.item_size[i]});
-      auto result = WriteItem(group.comm_id, group.id_arr[i], group.item_name[i], raw);
-      if (result != DxlError::OK) {
-        fprintf(stderr, "[Recovery neutral write][ID:%u] %s: %s\n", group.id_arr[i],
-          group.item_name[i].c_str(), DxlErrorToString(result).c_str());
-        return result;
-      }
-      uint32_t actual = 0;
-      result = ReadItem(group.comm_id, group.id_arr[i], group.item_name[i], actual);
-      if (result != DxlError::OK) {
-        fprintf(stderr, "[Recovery neutral readback][ID:%u] %s: %s\n", group.id_arr[i],
-          group.item_name[i].c_str(), DxlErrorToString(result).c_str());
-        return result;
-      }
-      const uint32_t mask = group.item_size[i] == 4 ? 0xffffffffu :
-        (1u << (8 * group.item_size[i])) - 1;
-      if ((actual & mask) != (raw & mask)) {
-        fprintf(stderr, "[Recovery neutral mismatch][ID:%u] %s expected=%u actual=%u\n",
-          group.id_arr[i], group.item_name[i].c_str(), raw & mask, actual & mask);
-        return DxlError::ITEM_WRITE_FAIL;
-      }
-    }
-  }
-  return DxlError::OK;
-}
-
 DxlError Dynamixel::Reboot(uint8_t id)
 {
   fprintf(stderr, "[ID:%03d] Rebooting...\n", id);
@@ -708,13 +675,6 @@ DxlError Dynamixel::SetMultiDxlWrite()
 
 DxlError Dynamixel::DynamixelEnable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr)
 {
-  return DynamixelEnable(comm_id_id_arr, {});
-}
-
-DxlError Dynamixel::DynamixelEnable(
-  const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr,
-  const std::function<bool()> & permit)
-{
   for (const auto & device : comm_id_id_arr) {
     const auto comm_id = device.first;
     const auto id = device.second;
@@ -724,7 +684,7 @@ DxlError Dynamixel::DynamixelEnable(
       continue;
     }
     if (torque_state_[device] == TORQUE_OFF) {
-      if (writeItemWithRetry({comm_id, id}, {addr, size}, TORQUE_ON, permit) != DxlError::OK) {
+      if (WriteItem(comm_id, id, addr, size, TORQUE_ON) != DxlError::OK) {
         fprintf(
           stderr, "[comm_id:%03d][ID:%03d] Cannot write \"Torque On\" command!\n", comm_id,
           id);
@@ -804,24 +764,10 @@ DxlError Dynamixel::WriteItem(
   uint8_t comm_id, uint8_t id, uint16_t addr, uint8_t size,
   uint32_t data)
 {
-  return writeItemWithRetry({comm_id, id}, {addr, size}, data, {});
-}
-
-DxlError Dynamixel::writeItemWithRetry(
-  DynamixelInfo::DeviceAddress device, RegisterAddress item, uint32_t data,
-  const std::function<bool()> & permit)
-{
-  const auto [comm_id, id] = device;
-  const auto [addr, size] = item;
   for (int i = 0; i < MAX_COMM_RETRIES; i++) {
     int dxl_comm_result = COMM_TX_FAIL;
     uint8_t dxl_error = 0;
 
-    if (permit && !permit()) {
-      fprintf(stderr, "[comm_id:%03d][ID:%03d] Recovery permit expired before Torque ON\n",
-        comm_id, id);
-      return DxlError::ITEM_WRITE_FAIL;
-    }
     if (size == 1) {
       dxl_comm_result =
         packet_handler_->write1ByteTxRx(
