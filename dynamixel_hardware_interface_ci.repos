@@ -1,9 +1,5 @@
 repositories:
-  utils/DynamixelSDK:
+  DynamixelSDK:
     type: git
     url: https://github.com/ROBOTIS-GIT/DynamixelSDK.git
-    version: main
-  dynamixel_hardware_interface/dynamixel_interfaces:
-    type: git
-    url: https://github.com/ROBOTIS-GIT/dynamixel_interfaces.git
-    version: main
+    version: 321a2c795347658034ddfc7d8fc2b6f3077ecbef

@@ -17,62 +17,64 @@
 #ifndef DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__DYNAMIXEL_HPP_
 #define DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__DYNAMIXEL_HPP_
 
-#include "dynamixel_hardware_interface/dynamixel/dynamixel_info.hpp"
-#include "dynamixel_sdk/dynamixel_sdk.h"
-
-#include <map>
-#include <queue>
-#include <string>
-#include <vector>
-#include <iostream>
-#include <cstdarg>
-#include <memory>
+#include <array>
+#include <chrono>
 #include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
+
+#include "dynamixel_hardware_interface/diagnostics/bus_protocol.hpp"
+#include "dynamixel_hardware_interface/diagnostics/response_evidence.hpp"
+#include "dynamixel_hardware_interface/dynamixel/dynamixel_info.hpp"
+#include "dynamixel_hardware_interface/dynamixel/optimized_port_recovery.hpp"
+#include "dynamixel_hardware_interface/dynamixel/register_conversion.hpp"
+#include "dynamixel_sdk/dynamixel_sdk.h"
+#include "dynamixel_sdk/rx_failure_capture.h"
+
+namespace dynamixel {class PortHandlerDynamixelHubBridge;}
 
 namespace dynamixel_hardware_interface
 {
 
-/// @brief Control modes for Dynamixel motors.
-#define DXL_CURRENT_CTRL_MODE   0  ///< Current control mode.
-#define DXL_POSITION_CTRL_MODE  3  ///< Position control mode.
-#define DXL_VELOCITY_CTRL_MODE  1  ///< Velocity control mode.
+#define DXL_CURRENT_CTRL_MODE   0
+#define DXL_POSITION_CTRL_MODE  3
+#define DXL_VELOCITY_CTRL_MODE  1
 
-/// @brief Torque states for Dynamixel motors.
-#define TORQUE_ON  1  ///< Torque enabled.
-#define TORQUE_OFF 0  ///< Torque disabled.
+#define TORQUE_ON  1
+#define TORQUE_OFF 0
 
-/// @brief Communication types for data transfer.
-#define SYNC 0  ///< Synchronous communication.
-#define BULK 1  ///< Bulk communication.
+#define SYNC 0
+#define BULK 1
 
-/// @brief Maximum number of retries for communication operations
-#define MAX_COMM_RETRIES 5  ///< Maximum number of retries for communication operations
+#define MAX_COMM_RETRIES 5
 
-/// @brief Error codes for Dynamixel operations.
 enum DxlError
 {
-  OK = 0,                          ///< No error.
-  CANNOT_FIND_CONTROL_ITEM = -1,   ///< Control item not found.
-  OPEN_PORT_FAIL = -2,             ///< Failed to open port.
-  INDIRECT_ADDR_FAIL = -3,         ///< Indirect address setup failed.
-  ITEM_WRITE_FAIL = -4,            ///< Failed to write item.
-  ITEM_READ_FAIL = -5,             ///< Failed to read item.
-  SYNC_WRITE_FAIL = -6,            ///< Sync write failed.
-  SYNC_READ_FAIL  = -7,            ///< Sync read failed.
-  SET_SYNC_WRITE_FAIL = -8,        ///< Failed to configure sync write.
-  SET_SYNC_READ_FAIL = -9,         ///< Failed to configure sync read.
-  BULK_WRITE_FAIL = -10,           ///< Bulk write failed.
-  BULK_READ_FAIL  = -11,           ///< Bulk read failed.
-  SET_BULK_WRITE_FAIL = -12,       ///< Failed to configure bulk write.
-  SET_BULK_READ_FAIL = -13,        ///< Failed to configure bulk read.
-  SET_READ_ITEM_FAIL = -14,        ///< Failed to set read item.
-  SET_WRITE_ITEM_FAIL = -15,       ///< Failed to set write item.
-  DXL_HARDWARE_ERROR = -16,        ///< Hardware error detected.
-  DXL_REBOOT_FAIL = -17            ///< Reboot failed.
+  OK = 0,
+  CANNOT_FIND_CONTROL_ITEM = -1,
+  OPEN_PORT_FAIL = -2,
+  INDIRECT_ADDR_FAIL = -3,
+  ITEM_WRITE_FAIL = -4,
+  ITEM_READ_FAIL = -5,
+  SYNC_WRITE_FAIL = -6,
+  SYNC_READ_FAIL  = -7,
+  SET_SYNC_WRITE_FAIL = -8,
+  SET_SYNC_READ_FAIL = -9,
+  BULK_WRITE_FAIL = -10,
+  BULK_READ_FAIL  = -11,
+  SET_BULK_WRITE_FAIL = -12,
+  SET_BULK_READ_FAIL = -13,
+  SET_READ_ITEM_FAIL = -14,
+  SET_WRITE_ITEM_FAIL = -15,
+  DXL_HARDWARE_ERROR = -16,
+  DXL_REBOOT_FAIL = -17,
+  OPTIMIZED_NO_TRANSFER = -18  // No new 0x32 transfer to report.
 };
 
-// Hardware Error Status bit definitions
 struct HardwareErrorStatusBitInfo
 {
   int bit;
@@ -146,143 +148,244 @@ inline const ErrorCodeInfo * get_error_code_info(int value)
   return nullptr;
 }
 
-/**
- * @struct IndirectInfo
- * @brief Structure for storing indirect addressing information for Dynamixel motors.
- */
 typedef struct
 {
-  uint16_t indirect_data_addr;      ///< Base address for indirect data.
-  uint16_t cnt;                     ///< Number of control items.
-  uint8_t size;                     ///< Total size in bytes.
-  std::vector<std::string> item_name;  ///< Names of the control items.
-  std::vector<uint8_t> item_size;  ///< Sizes of each control item in bytes.
+  uint16_t indirect_data_addr;
+  uint16_t cnt;  // Number of control items.
+  uint8_t size;  // Total size in bytes.
+  std::vector<std::string> item_name;
+  std::vector<uint8_t> item_size;  // Bytes per item.
 } IndirectInfo;
 
-/**
- * @struct RWItemBufInfo
- * @brief Buffer structure for read/write operations.
- */
 typedef struct
 {
-  uint8_t comm_id;                  ///< Communication ID used to reach the device.
-  uint8_t id;                       ///< ID of the Dynamixel motor.
-  ControlItem control_item;         ///< Control item details.
-  uint32_t data;                    ///< Data associated with the control item.
-  bool read_flag;                   ///< Flag to indicate if the item has been read.
-} RWItemBufInfo;
-
-/**
- * @struct RWItemList
- * @brief List structure for managing read/write items for Dynamixel motors.
- */
-typedef struct
-{
-  uint8_t comm_id;                             ///< ID of the Dynamixel to be communicated.
-  std::vector<uint8_t> id_arr;                 ///< IDs of the Dynamixel motors.
-  std::vector<std::string> item_name;          ///< List of control item names.
-  std::vector<uint8_t> item_size;              ///< Sizes of the control items.
-  std::vector<uint16_t> item_addr;             ///< Addresses of the control items.
-  std::vector<std::shared_ptr<double>> item_data_ptr_vec;  ///< Pointers to the data.
+  uint8_t comm_id;
+  std::vector<uint8_t> id_arr;
+  std::vector<std::string> item_name;
+  std::vector<uint8_t> item_size;
+  std::vector<uint16_t> item_addr;
+  std::vector<std::shared_ptr<double>> item_data_ptr_vec;
+  std::vector<detail::RegisterConversion> conversions;  // Bound in control item order.
 } RWItemList;
+
+// The SDK result describes the group transaction. Individual devices may still reject it.
+struct SdkResult {bool valid{false}; int result{0};};
 
 class Dynamixel
 {
 private:
-  // dxl communication variable
   dynamixel::PortHandler * port_handler_ = nullptr;
   dynamixel::PacketHandler * packet_handler_ = nullptr;
 
-  // dxl info variable from dxl_model file
   DynamixelInfo dxl_info_;
+  struct ByteOutput
+  {
+    uint8_t id;
+    uint16_t address;
+    std::shared_ptr<double> command;
+    int last_acknowledged = -1;
+    std::chrono::steady_clock::time_point retry_after{};
+  };
+  std::vector<ByteOutput> byte_outputs_;
+  size_t next_byte_output_{0};
+  DxlError writeChangedByte();
 
-  // item write variable
-  std::vector<RWItemBufInfo> write_item_buf_;
-  std::vector<RWItemBufInfo> read_item_buf_;
   std::map<std::pair<uint8_t /*comm_id*/, uint8_t /*id*/>, bool> torque_state_;
 
-  // read item (sync or bulk) variable
-  bool read_type_;
+  bool response_evidence_enabled_{false};
+  dynamixel::RxFailureCapture rx_failure_capture_{};
+  diagnostics::ResponseEvidence response_evidence_{};
+  bool read_type_{SYNC};
+  bool read_received_{false};
+  diagnostics::BusProtocol bus_protocol_{};
+  SdkResult read_sdk_result_{};
+  SdkResult write_sdk_result_{};
   std::vector<RWItemList> read_data_list_;
 
-  // sync read
   dynamixel::GroupSyncRead * group_sync_read_ = nullptr;
-  // bulk read
   dynamixel::GroupBulkRead * group_bulk_read_ = nullptr;
-  // fast sync read
   dynamixel::GroupFastSyncRead * group_fast_sync_read_ = nullptr;
-  // fast bulk read
+  std::unique_ptr<dynamixel::GroupOptimizedSyncRead> group_optimized_sync_read_;
   dynamixel::GroupFastBulkRead * group_fast_bulk_read_ = nullptr;
 
-  // fast read protocol state (applies to both sync and bulk)
+  // Keep Fast Read after its first success. Fall back after ten initial failures.
   bool use_fast_read_protocol_ = true;
   bool fast_read_permanent_ = false;
   int fast_read_fail_count_ = 0;
 
-  // indirect inform for sync read
+  // Optimized Sync Read pairs each write with the next read.
+  bool use_optimized_sync_read_protocol_ = true;
+  bool optimized_sync_read_permanent_ = false;
+  bool optimized_sync_read_rx_pending_ = false;
+  bool optimized_read_only_ = false;
+  std::shared_ptr<double> sensor_dummy_byte_;
+  OptimizedPortRecovery optimized_port_recovery_;
+  int optimized_sync_read_fail_count_ = 0;
+  int baudrate_bps_ = 0;
+  size_t optimized_sync_read_id_count_ = 1;
+  struct OptimizedTiming
+  {
+    uint32_t return_delay_usec{0};
+    int32_t timeout_margin_usec{0};
+    uint32_t rx_timeout_usec{500};
+    uint32_t transport_usec{0};
+  };
+  OptimizedTiming optimized_timing_{};
+  uint32_t optimized_sync_read_return_delay_usec_ = 0;
+  dynamixel::PortHandlerDynamixelHubBridge * timestamp_bridge_ = nullptr;
+  bool timing_diagnostics_ = false;
+  int64_t request_stamp_steady_ns_ = 0;
+  int64_t response_arrival_ns_ = 0;
+  int64_t request_realtime_ns_ = 0;
+  std::array<double, 32> transport_samples_{};
+  size_t transport_count_ = 0;
+  double learned_transport_usec_ = 0;
+  void ObserveOptimizedTransport();
+  uint32_t configured_sync_read_rx_timeout_usec_ = 0;
+  double optimized_sync_read_tx_wire_usec_ = 0.0;
+  double optimized_sync_read_rx_wire_usec_ = 0.0;
+  double optimized_sync_read_rx_timeout_ms_ = 0.0;
+  bool optimized_sync_read_rx_attempted_ = false;
+  bool optimized_sync_read_rx_received_ = false;
+  bool optimized_sync_read_tx_time_valid_ = false;
+  bool optimized_sync_read_cycle_reference_valid_ = false;
+  double optimized_sync_read_rx_to_rx_usec_ = 0.0;
+  uint32_t optimized_sync_read_last_return_delay_usec_ = 0;
+  std::chrono::steady_clock::time_point optimized_sync_read_last_rx_start_time_;
+  std::chrono::steady_clock::time_point optimized_sync_read_last_tx_time_;
+
   std::map<uint8_t /*id*/, IndirectInfo> indirect_info_read_;
 
-  // write item (sync or bulk) variable
-  bool write_type_;
+  bool write_type_{SYNC};
   std::vector<RWItemList> write_data_list_;
 
-  // sync write
   dynamixel::GroupSyncWrite * group_sync_write_ = nullptr;
-  // indirect inform for sync write
   std::map<uint8_t /*id*/, IndirectInfo> indirect_info_write_;
 
-  // bulk write
   dynamixel::GroupBulkWrite * group_bulk_write_ = nullptr;
-  // direct inform for bulk write
   std::map<uint8_t /*id*/, IndirectInfo> direct_info_write_;
 
 public:
   explicit Dynamixel(const char * path);
+  explicit Dynamixel(const std::vector<std::string> & model_directories);
   ~Dynamixel();
 
-  // DXL Communication Setting
   DxlError SetupPort(const std::string & port_name, const std::string & baudrate);
+  DxlError SetupPort(
+    const std::string & port_name, const std::string & baudrate,
+    std::optional<uint8_t> dynamixel_hub_service_id);
+  static constexpr int kDefaultBusyPollUs = 50;
+  DxlError SetupPort(
+    const std::string & port_name, const std::string & baudrate,
+    std::optional<uint8_t> dynamixel_hub_service_id, int busy_poll_us);
   DxlError InitDxlComm(uint8_t comm_id, uint8_t id);
+  // Preserve latched faults during recovery.
+  DxlError InitDxlCommForRecovery(uint8_t comm_id, uint8_t id);
+  // Capture with torque off during lifecycle transitions only.
+  DxlError ReadConfiguredItemsForRecovery();
   DxlError Reboot(uint8_t id);
   void RWDataReset();
 
-  // DXL Read Setting
   DxlError SetDxlReadItems(
     uint8_t comm_id, uint8_t id, std::vector<std::string> item_names,
     std::vector<std::shared_ptr<double>> data_vec_ptr);
   DxlError SetMultiDxlRead();
 
-  // DXL Write Setting
   DxlError SetDxlWriteItems(
     uint8_t comm_id, uint8_t id, std::vector<std::string> item_names,
     std::vector<std::shared_ptr<double>> data_vec_ptr);
   DxlError SetMultiDxlWrite();
 
-  // Read Item (sync or bulk)
   DxlError ReadMultiDxlData(double period_ms);
-  // Write Item (sync or bulk)
+  bool DidReadReceive() const {return read_received_;}
+  void EnableResponseEvidence(bool enabled) {response_evidence_enabled_ = enabled;}
+  bool ResponseEvidenceEnabled() const {return response_evidence_enabled_;}
+  bool ResponseEvidenceSupported() const
+  {
+    return group_optimized_sync_read_ && use_optimized_sync_read_protocol_;
+  }
+  bool ResponseEvidenceCurrent() const
+  {
+    return ResponseEvidenceSupported() && rx_failure_capture_.current_failure;
+  }
+  const diagnostics::ResponseEvidence & LastResponseEvidence() const {return response_evidence_;}
+  SdkResult LastReadSdkResult() const {return read_sdk_result_;}
+  SdkResult LastWriteSdkResult() const {return write_sdk_result_;}
+  // Zero means the firmware version was unavailable during initialization.
+  uint8_t GetFirmwareVersion(uint8_t comm_id, uint8_t id) const noexcept;
+  diagnostics::BusProtocol GetBusProtocol() const noexcept;
+  int GetBaudRate() const noexcept {return baudrate_bps_;}
   DxlError WriteMultiDxlData();
 
-  // Set Dxl Option
-  // DxlError SetOperatingMode(uint8_t id, uint8_t dynamixel_mode);
+  std::shared_ptr<double> SensorDummyByte() const {return sensor_dummy_byte_;}
+  void EnableSensorDummyByte() {sensor_dummy_byte_ = std::make_shared<double>(0.0);}
+  void SetOptimizedReadOnly(bool enabled) {optimized_read_only_ = enabled;}
+  void ObserveOptimizedHolds(const std::shared_ptr<diagnostics::OptimizedHoldWarnings> & warnings)
+  {
+    optimized_port_recovery_.observe(warnings);
+  }
+  void SetOptimizedSyncReadTiming(
+    uint32_t return_delay_usec,
+    int32_t timeout_margin_usec,
+    uint32_t rx_timeout_usec, uint32_t transport_usec = 0);
+  void SetSyncReadRxTimeout(uint32_t timeout_usec)
+  {configured_sync_read_rx_timeout_usec_ = timeout_usec;}
+  void UpdateOptimizedSyncReadCycleTiming(
+    double rx_to_rx_usec,
+    double rx_to_tx_usec);
+  void SetOptimizedSyncReadCycleReference(
+    double rx_to_rx_usec,
+    std::chrono::steady_clock::time_point last_rx_start_time);
+  double GetOptimizedSyncReadRxTimeoutMs() const {return optimized_sync_read_rx_timeout_ms_;}
+  bool DidOptimizedSyncReadAttempt() const {return optimized_sync_read_rx_attempted_;}
+  void enableTimingDiagnostics() {timing_diagnostics_ = true;}
+  int64_t lastResponseArrivalNs() const {return response_arrival_ns_;}
+  int64_t pendingTxNs() const
+  {
+    if (!optimized_sync_read_tx_time_valid_) {return 0;}
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      optimized_sync_read_last_tx_time_.time_since_epoch()).count();
+  }
+  uint32_t lastSentRdt() const {return optimized_sync_read_last_return_delay_usec_;}
+  double transportEstimate() const
+  {
+    if (optimized_timing_.transport_usec) {return optimized_timing_.transport_usec;}
+    if (learned_transport_usec_ > 0) {return learned_transport_usec_;}
+    return optimized_sync_read_tx_wire_usec_ + optimized_sync_read_rx_wire_usec_;
+  }
+  bool transportConfigured() const {return optimized_timing_.transport_usec != 0;}
+  bool transportLearned() const {return learned_transport_usec_ > 0;}
+  bool DidOptimizedSyncReadReceive() const {return optimized_sync_read_rx_received_;}
+  DxlError RequestOptimizedRead();
+  bool CanReplayInitialCommand() const;
+  bool OptimizedStartupStatusOk() const;
+  bool OptimizedWriteHeld() const {return optimized_port_recovery_.waitingToRetry();}
+  void ResetOptimizedSyncReadPipeline();
+  void ResetCommunicationForRecovery();
+  bool OptimizedSyncReadConfigured() const
+  {return use_optimized_sync_read_protocol_ && group_optimized_sync_read_;}
+
   DxlError DynamixelEnable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr);
+  bool DisableTorqueAndVerify(const std::vector<std::pair<uint8_t, uint8_t>> & devices);
   DxlError DynamixelDisable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr);
 
-  // DXL Item Write
+  DxlError AddByteOutput(uint8_t id, const std::string & name, std::shared_ptr<double> command);
+  void ResetByteOutputs();
   DxlError WriteItem(uint8_t comm_id, uint8_t id, std::string item_name, uint32_t data);
   DxlError WriteItem(uint8_t comm_id, uint8_t id, uint16_t addr, uint8_t size, uint32_t data);
-  DxlError InsertWriteItemBuf(uint8_t id, std::string item_name, uint32_t data);
-  DxlError WriteItemBuf();
 
-  // DXL Item Read
   DxlError ReadItem(uint8_t comm_id, uint8_t id, std::string item_name, uint32_t & data);
-  DxlError InsertReadItemBuf(uint8_t id, std::string item_name);
-  DxlError ReadItemBuf();
-  bool CheckReadItemBuf(uint8_t id, std::string item_name);
-  uint32_t GetReadItemDataBuf(uint8_t id, std::string item_name);
 
   DynamixelInfo GetDxlInfo() {return dxl_info_;}
   std::map<std::pair<uint8_t, uint8_t>, bool> GetDxlTorqueState() {return torque_state_;}
+  // Hardware thread only.
+  bool AllDxlTorqueEnabled() const
+  {
+    for (const auto & state : torque_state_) {
+      if (state.second == TORQUE_OFF) {return false;}
+    }
+    return true;
+  }
 
   static std::string DxlErrorToString(DxlError error_num);
 
@@ -305,16 +408,26 @@ public:
     double offset_value);
 
 private:
+  DxlError InitDxlCommImpl(uint8_t comm_id, uint8_t id, bool reboot_on_alert);
   bool checkReadType();
   bool checkWriteType();
+  void recordReadFallback(diagnostics::GroupRead from, diagnostics::FallbackReason reason) noexcept;
 
-  // SyncRead
   DxlError SetSyncReadItemAndHandler();
   DxlError SetSyncReadHandler(std::vector<uint8_t> id_arr);
   DxlError GetDxlValueFromSyncRead(double period_ms);
   DxlError SetFastSyncReadHandler(std::vector<uint8_t> id_arr);
+  DxlError SetOptimizedSyncReadHandler(std::vector<uint8_t> id_arr);
+  DxlError GetDxlValueFromOptimizedSyncRead(double period_ms);
+  struct TransferSize
+  {
+    uint16_t read;
+    uint16_t write;
+  };
+  void UpdateOptimizedSyncReadTiming(size_t id_count, TransferSize bytes_per_id);
+  bool CanUseOptimizedSyncRead(const std::vector<uint8_t> & id_arr) const;
+  void DisableOptimizedSyncRead(diagnostics::FallbackReason reason);
 
-  // BulkRead
   DxlError SetBulkReadItemAndHandler();
   DxlError SetBulkReadHandler(std::vector<uint8_t> id_arr);
   DxlError GetDxlValueFromBulkRead(double period_ms);
@@ -323,10 +436,8 @@ private:
   // DirectRead for BulkRead
   DxlError AddDirectRead(uint8_t id, std::string item_name, uint16_t item_addr, uint8_t item_size);
 
-  // Check Indirect Read
   DxlError CheckIndirectReadAvailable(uint8_t id);
 
-  // Read - Indirect Address
   void ResetIndirectRead(std::vector<uint8_t> id_arr);
   DxlError AddIndirectRead(
     uint8_t id,
@@ -334,45 +445,32 @@ private:
     uint16_t item_addr,
     uint8_t item_size);
 
-  // Read - Data Processing
-  DxlError ProcessReadData(
-    uint8_t comm_id,
-    uint16_t indirect_addr,
-    const std::vector<uint8_t> & id_arr,
-    const std::vector<std::string> & item_names,
-    const std::vector<uint8_t> & item_sizes,
-    const std::vector<std::shared_ptr<double>> & data_ptrs,
-    std::function<uint32_t(uint8_t, uint16_t, uint8_t)> get_data_func);
+  DxlError AppendGroupItems(
+    std::vector<RWItemList> & groups, uint8_t comm_id, uint8_t id,
+    const std::vector<std::string> & names,
+    const std::vector<std::shared_ptr<double>> & values);
 
-  DxlError ProcessDirectReadData(
-    uint8_t comm_id,
-    const std::vector<uint16_t> & item_addrs,
-    const std::vector<std::string> & item_names,
-    const std::vector<uint8_t> & item_sizes,
-    const std::vector<std::shared_ptr<double>> & data_ptrs,
-    std::function<uint32_t(uint8_t, uint16_t, uint8_t)> get_data_func);
+  void ProcessReadData(
+    const RWItemList & group, std::optional<uint16_t> indirect_addr,
+    const std::function<uint32_t(uint8_t, uint16_t, uint8_t)> & get_data);
 
-  // Read - Communication
   DxlError ProcessReadCommunication(
     dynamixel::PortHandler * port_handler,
     double period_ms,
     bool is_sync,
     bool is_fast);
 
-  // SyncWrite
   DxlError SetSyncWriteItemAndHandler();
   DxlError SetSyncWriteHandler(std::vector<uint8_t> id_arr);
   DxlError SetDxlValueToSyncWrite();
+  DxlError SetDxlValueToOptimizedSyncReadWrite();
 
-  // BulkWrite
   DxlError SetBulkWriteItemAndHandler();
   DxlError SetBulkWriteHandler(std::vector<uint8_t> id_arr);
   DxlError SetDxlValueToBulkWrite();
 
-  // Check Indirect Write
   DxlError CheckIndirectWriteAvailable(uint8_t id);
 
-  // Write - Indirect Address
   void ResetIndirectWrite(std::vector<uint8_t> id_arr);
   void ResetDirectWrite(std::vector<uint8_t> id_arr);
   DxlError AddIndirectWrite(
@@ -381,25 +479,9 @@ private:
     uint16_t item_addr,
     uint8_t item_size);
 
-  // Helper function for value conversion with unit info
-  double ConvertValueWithUnitInfo(
-    uint8_t comm_id,
-    uint8_t id,
-    std::string item_name,
-    uint32_t raw_value,
-    uint8_t size,
-    bool is_signed);
+  bool PackGroupWrite(
+    const RWItemList & group, const IndirectInfo & layout, bool direct, uint8_t * buffer);
 
-  // Helper function for converting unit values to raw values
-  uint32_t ConvertUnitValueToRawValue(
-    uint8_t comm_id,
-    uint8_t id,
-    std::string item_name,
-    double unit_value,
-    uint8_t size,
-    bool is_signed);
-
-  // Helper function for writing values to buffer
   void WriteValueToBuffer(uint8_t * buffer, uint8_t offset, uint32_t value, uint8_t size);
 };
 

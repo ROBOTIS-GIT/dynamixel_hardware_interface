@@ -20,37 +20,85 @@
 #include <utility>
 #include <vector>
 #include <regex>
+#include <filesystem>
+#include <sstream>
+#include <tuple>
+#include <algorithm>
 
 namespace dynamixel_hardware_interface
 {
 
 void DynamixelInfo::SetDxlModelFolderPath(const char * path)
 {
-  dxl_model_file_dir = std::string(path);
+  model_directories_.clear();
+  AddDxlModelFolderPath(path);
+}
+
+void DynamixelInfo::AddDxlModelFolderPath(const std::string & path)
+{
+  std::error_code error;
+  const auto resolved = std::filesystem::canonical(path, error);
+  if (error || !std::filesystem::is_directory(resolved)) {
+    throw std::runtime_error("Cannot find DXL model list: " + path + "/dynamixel.model");
+  }
+  const auto directory = resolved.string();
+  if (std::find(model_directories_.begin(), model_directories_.end(), directory) ==
+    model_directories_.end())
+  {
+    model_directories_.push_back(directory);
+  }
 }
 
 void DynamixelInfo::InitDxlModelInfo()
 {
-  std::string model_file = dxl_model_file_dir + "/dynamixel.model";
-  std::ifstream open_file(model_file.c_str());
-  if (open_file.is_open() != 1) {
-    fprintf(stderr, "[ERROR] CANNOT FIND DXL MODEL LIST FILE.\n%s\n", model_file.c_str());
-    exit(-1);
-  }
-  std::string line;
-  getline(open_file, line);
-
-  fprintf(stderr, "Dynamixel Information File List.\n");
-  while (!open_file.eof()) {
-    uint16_t model_number;
-    std::string file_name;
-    open_file >> model_number >> file_name;
-    if (open_file.good()) {
-      fprintf(stderr, "num: %d, name: %s\n", model_number, file_name.c_str());
-      dxl_model_list_.insert(std::make_pair(model_number, file_name));
+  if (model_directories_.empty()) {throw std::runtime_error("No model directories configured");}
+  DxlModelList models;
+  std::map<uint16_t, std::string> directories;
+  for (const auto & directory : model_directories_) {
+    const auto index = directory + "/dynamixel.model";
+    std::ifstream input(index);
+    if (!input) {throw std::runtime_error("Cannot find DXL model list: " + index);}
+    std::string line;
+    size_t line_number = 0;
+    while (std::getline(input, line)) {
+      ++line_number;
+      const auto comment = line.find('#');
+      if (comment != std::string::npos) {line.erase(comment);}
+      std::istringstream row(line);
+      std::string number, filename, extra;
+      if (!(row >> number)) {continue;}
+      if (line_number == 1 && (number == "Number" || number == "Model")) {
+        std::string heading = number;
+        while (row >> extra) {heading += " " + extra;}
+        if (heading == "Number Name" || heading == "Model Number Model File") {continue;}
+      }
+      const auto fail = [&]() {
+          throw std::runtime_error("Invalid model list entry: " + index + ":" +
+                  std::to_string(line_number));
+        };
+      if (!(row >> filename) || (row >> extra) ||
+        number.find_first_not_of("0123456789") != std::string::npos)
+      {fail();}
+      const auto value = std::stoul(number);
+      const std::filesystem::path relative(filename);
+      if (value > 65535 || relative.has_parent_path() || relative.extension() != ".model") {
+        fail();
+      }
+      const auto model_number = static_cast<uint16_t>(value);
+      const auto model_path = std::filesystem::path(directory) / relative;
+      if (!std::filesystem::is_regular_file(model_path)) {
+        throw std::runtime_error("Missing model file: " + model_path.string());
+      }
+      if (!models.emplace(model_number, filename).second) {
+        std::ostringstream error;
+        error << "Duplicate model number " << number << " in " << index;
+        throw std::runtime_error(error.str());
+      }
+      directories.emplace(model_number, directory);
     }
   }
-  open_file.close();
+  dxl_model_list_.swap(models);
+  model_directories_by_number_.swap(directories);
 }
 
 void DynamixelInfo::ReadDxlModelFile(uint8_t comm_id, uint8_t id, uint16_t model_num)
@@ -62,15 +110,15 @@ void DynamixelInfo::ReadDxlModelFile(
   uint8_t comm_id, uint8_t id, uint16_t model_num,
   uint8_t firmware_version)
 {
-  std::string path = dxl_model_file_dir + "/";
+  std::string path;
 
   auto it = dxl_model_list_.find(model_num);
   if (it != dxl_model_list_.end()) {
     std::string base_model_name = it->second;
+    const auto & directory = model_directories_by_number_.at(model_num);
     std::string selected_model_name = SelectModelFileByFirmwareVersion(
-      base_model_name,
-      firmware_version);
-    path += selected_model_name;
+      std::filesystem::path(directory) / base_model_name, firmware_version);
+    path = directory + "/" + selected_model_name;
   } else {
     fprintf(stderr, "\n");
     std::string error_msg =
@@ -85,13 +133,12 @@ void DynamixelInfo::ReadDxlModelFile(
     throw std::runtime_error("Cannot find DXL model file");
   }
 
-  DxlInfo temp_dxl_info;
+  DxlInfo temp_dxl_info{};
   std::string line;
 
   temp_dxl_info.model_num = model_num;
   temp_dxl_info.firmware_version = firmware_version;
 
-  // Check if [type info] section exists
   bool type_info_found = false;
   bool unit_info_found = false;
   bool control_table_found = false;
@@ -110,7 +157,6 @@ void DynamixelInfo::ReadDxlModelFile(
     }
   }
   if (type_info_found) {
-    // Parse type info section
     while (!open_file.eof() ) {
       getline(open_file, line);
       if (strcmp(line.c_str(), "[unit info]") == 0) {
@@ -230,26 +276,28 @@ void DynamixelInfo::ReadDxlModelFile(
 }
 
 std::string DynamixelInfo::SelectModelFileByFirmwareVersion(
-  const std::string & base_model_name,
-  uint8_t firmware_version)
+  const std::filesystem::path & model_path, uint8_t firmware_version)
 {
-  // If firmware version is 0 (unknown), use the base model file
+  const auto directory = model_path.parent_path();
+  const auto base_model_name = model_path.filename().string();
   if (firmware_version == 0) {
     return base_model_name;
   }
 
-  // Extract base name without extension
   std::string base_name = base_model_name;
   size_t dot_pos = base_name.find_last_of('.');
   if (dot_pos != std::string::npos) {
     base_name = base_name.substr(0, dot_pos);
   }
 
-  // Scan directory for firmware-specific model files
-  std::vector<std::string> available_firmware_versions;
-  std::string search_path = dxl_model_file_dir + "/";
+  // Firmware variants can use different control tables for the same model number.
+  auto exact_model = base_name + "_exact_fw" + std::to_string(firmware_version) + ".model";
+  if (std::filesystem::is_regular_file(directory / exact_model)) {
+    return exact_model;
+  }
 
-  DIR * dir = opendir(search_path.c_str());
+  std::vector<std::string> available_firmware_versions;
+  DIR * dir = opendir(directory.c_str());
   if (dir != nullptr) {
     struct dirent * entry;
     std::string prefix = base_name + "_fw";
@@ -267,17 +315,10 @@ std::string DynamixelInfo::SelectModelFileByFirmwareVersion(
   }
 
   if (available_firmware_versions.empty()) {
-    // fprintf(stderr,
-    //   "[Firmware Version Selection] No firmware-specific files found for %s, using base model\n",
-    //   base_model_name.c_str());
     return base_model_name;
   }
 
-  // fprintf(stderr, "[Firmware Version Selection] Found %zu firmware-specific files for %s\n",
-  //         available_firmware_versions.size(), base_model_name.c_str());
-
-  // Find the highest firmware version file that is <= device firmware version
-  std::string selected_file = base_model_name;  // Default to base model
+  std::string selected_file = base_model_name;
   int highest_fw_version = -1;
   std::string highest_fw_file;
 
@@ -294,13 +335,8 @@ std::string DynamixelInfo::SelectModelFileByFirmwareVersion(
     }
   }
 
-  // If device FW is greater than the highest available firmware-specific file, use base model
+  // Use the base table for firmware newer than all known variants.
   if (firmware_version > highest_fw_version) {
-    // fprintf(
-    //   stderr,
-    //   "[Firmware Version Selection] Device FW: %d > "
-    //   "highest firmware-specific file FW: %d, using base model.\n",
-    //   firmware_version, highest_fw_version);
     return base_model_name;
   }
 
@@ -311,7 +347,6 @@ std::string DynamixelInfo::SelectModelFileByFirmwareVersion(
     " and update your DYNAMIXEL firmware."
     " See: https://emanual.robotis.com/docs/en/software/dynamixel/dynamixel_wizard2/\n");
 
-  // Otherwise, use the highest firmware-specific file <= device FW
   fprintf(
     stderr, "[Firmware Version Selection] Device FW: %d, Selected Model: %s (FW: %d)\n",
     firmware_version, selected_file.c_str(),
@@ -328,7 +363,7 @@ uint8_t DynamixelInfo::ExtractFirmwareVersionFromFilename(const std::string & fi
     return static_cast<uint8_t>(std::stoi(match[1].str()));
   }
 
-  return 0;  // Return 0 if no firmware version found
+  return 0;
 }
 
 bool DynamixelInfo::GetDxlControlItem(
@@ -437,6 +472,29 @@ bool DynamixelInfo::GetDxlSignType(
     }
   }
   return false;
+}
+
+const DxlInfo * DynamixelInfo::FindDevice(DeviceAddress address) const noexcept
+{
+  const auto comm = dxl_info_by_comm_.find(address.comm_id);
+  if (comm == dxl_info_by_comm_.end()) {return nullptr;}
+  const auto device = comm->second.find(address.id);
+  return device == comm->second.end() ? nullptr : &device->second;
+}
+
+bool DynamixelInfo::GetDxlUnitAndSign(
+  uint8_t comm_id, uint8_t id, const std::string & data_name,
+  double & unit_value, bool & is_signed) const
+{
+  const auto * device = FindDevice({comm_id, id});
+  if (!device) {return false;}
+  const auto unit = device->unit_map.find(data_name);
+  const auto sign = device->sign_type_map.find(data_name);
+  if (unit == device->unit_map.end() || sign == device->sign_type_map.end()) {
+    return false;
+  }
+  std::tie(unit_value, is_signed) = std::tie(unit->second, sign->second);
+  return true;
 }
 
 bool DynamixelInfo::GetDxlOffsetValue(

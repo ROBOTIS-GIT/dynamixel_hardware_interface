@@ -16,16 +16,20 @@
 
 #include "dynamixel_hardware_interface/dynamixel_hardware_interface.hpp"
 
+#include <charconv>
 #include <chrono>
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <vector>
 #include <string>
-#include <map>
-#include <unordered_map>
 #include <iomanip>
 #include <sstream>
+#include <thread>
+#include <filesystem>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -33,17 +37,25 @@
 namespace dynamixel_hardware_interface
 {
 
-DynamixelHardware::DynamixelHardware()
-: rclcpp::Node("dynamixel_hardware_interface"),
-  logger_(rclcpp::get_logger("dynamixel_hardware_interface"))
+namespace
 {
-  dxl_status_ = DXL_OK;
-  dxl_torque_status_ = TORQUE_ENABLED;
+bool torqueRequested(const hardware_interface::ComponentInfo & gpio)
+{
+  const auto torque = gpio.parameters.find("Torque Enable");
+  if (torque != gpio.parameters.end()) {return std::stoi(torque->second) != 0;}
+  const auto & type = gpio.parameters.at("type");
+  return type == "dxl" || type == "virtual_dxl";
+}
+}  // namespace
+
+DynamixelHardware::DynamixelHardware()
+: logger_(rclcpp::get_logger("dynamixel_hardware_interface"))
+{
   err_timeout_ms_ = 500;
+  start_timeout_ms_ = 500;
+  disable_runtime_error_timeout_ = false;
   is_read_in_error_ = false;
-  is_write_in_error_ = false;
   read_error_duration_ = rclcpp::Duration(0, 0);
-  write_error_duration_ = rclcpp::Duration(0, 0);
 }
 
 DynamixelHardware::~DynamixelHardware()
@@ -51,7 +63,7 @@ DynamixelHardware::~DynamixelHardware()
   stop();
 
   if (rclcpp::ok()) {
-    RCLCPP_INFO(logger_, "Shutting down ROS2 node...");
+    RCLCPP_INFO(logger_, "Shutting down DynamixelHardware...");
   }
 }
 
@@ -65,6 +77,47 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
     return hardware_interface::CallbackReturn::ERROR;
   }
 
+  try {
+    setupDiagnostics();
+    recordStartupDiagnostics();
+    const auto result = initializeHardware();
+    if (health_channel_) {
+      health_channel_->phase(
+        result == hardware_interface::CallbackReturn::SUCCESS ?
+        diagnostics::Phase::Ready : diagnostics::Phase::Failed, diagnostics::steadyNowNs());
+    }
+    recordStartupDiagnostics();
+    return result;
+  } catch (const std::exception & error) {
+    if (health_channel_) {
+      health_channel_->failure(error.what(), diagnostics::steadyNowNs());
+    }
+    try {
+      recordStartupDiagnostics();
+    } catch (const std::exception & journal_error) {
+      RCLCPP_ERROR(logger_, "Startup diagnostics could not be saved: %s", journal_error.what());
+    }
+    RCLCPP_ERROR(logger_, "Hardware initialization failed: %s", error.what());
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+}
+
+hardware_interface::CallbackReturn DynamixelHardware::initializeHardware()
+{
+  const auto & params = info_.hardware_parameters;
+  const auto recovery = params.find("recovery_enabled");
+  recovery_enabled_ = recovery != params.end() &&
+    (recovery->second == "true" || recovery->second == "1");
+  if (health_channel_) {health_channel_->recoveryEnabled(recovery_enabled_);}
+  const auto rearm = params.find("recovery_auto_rearm");
+  if ((rearm != params.end() && rearm->second != "false" && rearm->second != "0") ||
+    params.count("recovery_rearm_mode") || params.count("recovery_damping_gain") ||
+    params.count("recovery_permit_topic"))
+  {
+    throw std::invalid_argument(
+            "Automatic rearming is unsupported. Remove recovery_auto_rearm, recovery_rearm_mode, "
+            "recovery_damping_gain and recovery_permit_topic.");
+  }
   if (info_.hardware_parameters.find("number_of_joints") == info_.hardware_parameters.end()) {
     RCLCPP_ERROR_STREAM(
       logger_,
@@ -111,8 +164,36 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
   } else {
     RCLCPP_INFO(logger_, "error_timeout_ms parameter not found, using default value of 500ms");
   }
+  start_timeout_ms_ = err_timeout_ms_;
+  if (info_.hardware_parameters.find("start_timeout_ms") != info_.hardware_parameters.end()) {
+    try {
+      start_timeout_ms_ = stod(info_.hardware_parameters["start_timeout_ms"]);
+      if (!std::isfinite(start_timeout_ms_) || start_timeout_ms_ <= 0.0) {
+        RCLCPP_ERROR_STREAM(
+          logger_,
+          "Invalid start_timeout_ms parameter: " << start_timeout_ms_ <<
+            ", using error_timeout_ms value");
+        start_timeout_ms_ = err_timeout_ms_;
+      }
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(
+        logger_, "Failed to parse start_timeout_ms parameter: %s, using error_timeout_ms value",
+        e.what());
+      start_timeout_ms_ = err_timeout_ms_;
+    }
+  }
+  if (info_.hardware_parameters.find("disable_runtime_error_timeout") !=
+    info_.hardware_parameters.end())
+  {
+    const std::string & value = info_.hardware_parameters.at("disable_runtime_error_timeout");
+    disable_runtime_error_timeout_ = (value == "true" || value == "1");
+    if (disable_runtime_error_timeout_) {
+      RCLCPP_WARN(
+        logger_,
+        "Runtime communication error timeout is disabled. Start timeout remains enabled.");
+    }
+  }
 
-  // Add new parameter for torque initialization
   bool disable_torque_at_init = false;
   if (info_.hardware_parameters.find("disable_torque_at_init") != info_.hardware_parameters.end()) {
     disable_torque_at_init = info_.hardware_parameters.at("disable_torque_at_init") == "true";
@@ -132,17 +213,42 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
     logger_,
     "port_name " << port_name_.c_str() << " / baudrate " << baud_rate_.c_str());
 
-  if (info_.hardware_parameters.find("dynamixel_model_folder") == info_.hardware_parameters.end()) {
-    RCLCPP_ERROR_STREAM(
-      logger_,
-      "Required parameter 'dynamixel_model_folder' not found in hardware parameters");
-    return hardware_interface::CallbackReturn::ERROR;
+  const auto share =
+    ament_index_cpp::get_package_share_path("dynamixel_hardware_interface").string();
+  const auto legacy = info_.hardware_parameters.find("dynamixel_model_folder");
+  std::vector<std::string> model_directories{
+    share + (legacy == info_.hardware_parameters.end() ? "/param/dxl_model" : legacy->second)};
+  const auto external = info_.hardware_parameters.find("dynamixel_model_paths");
+  if (external != info_.hardware_parameters.end()) {
+    std::istringstream paths(external->second);
+    std::string path;
+    while (std::getline(paths, path, ';')) {
+      boost::trim(path);
+      if (path.empty()) {throw std::invalid_argument("Empty dynamixel_model_paths entry");}
+      if (path.rfind("package://", 0) == 0) {
+        const auto slash = path.find('/', 10);
+        if (slash == std::string::npos || slash == 10) {
+          throw std::invalid_argument("Model package URI must include a package and directory");
+        }
+        const auto relative = std::filesystem::path(path.substr(slash + 1));
+        for (const auto & part : relative) {
+          if (part == "..") {throw std::invalid_argument("Parent traversal in model package URI");}
+        }
+        if (relative.is_absolute()) {throw std::invalid_argument("Absolute model package subpath");}
+        model_directories.push_back(
+          (std::filesystem::path(ament_index_cpp::get_package_share_path(
+              path.substr(10, slash - 10))) / relative).string());
+      } else {
+        if (!std::filesystem::path(path).is_absolute()) {
+          throw std::invalid_argument("Model paths must be absolute or package:// URIs");
+        }
+        model_directories.push_back(path);
+      }
+    }
   }
-  std::string dxl_model_folder = info_.hardware_parameters["dynamixel_model_folder"];
-  dxl_comm_ = std::unique_ptr<Dynamixel>(
-    new Dynamixel(
-      (ament_index_cpp::get_package_share_directory("dynamixel_hardware_interface") +
-      dxl_model_folder).c_str()));
+  diagnosticStage(diagnostics::Stage::Models);
+  dxl_comm_ = std::make_unique<Dynamixel>(model_directories);
+  if (health_channel_) {dxl_comm_->enableTimingDiagnostics();}
 
   RCLCPP_INFO_STREAM(logger_, "$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$");
   RCLCPP_INFO_STREAM(logger_, "$$$$$ Init Dxl Comm Port");
@@ -158,14 +264,16 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
     RCLCPP_INFO(logger_, "Revolute to Prismatic gripper conversion enabled.");
     initRevoluteToPrismaticParam();
   }
+  dxl_comm_->EnableResponseEvidence(diagnostics_response_evidence_enabled_);
+  diagnosticStage(diagnostics::Stage::Parameters);
   for (const hardware_interface::ComponentInfo & gpio : info_.gpios) {
     if (gpio.parameters.find("ID") == gpio.parameters.end()) {
       RCLCPP_ERROR_STREAM(logger_, "ID is not found in gpio parameters");
-      exit(-1);
+      return hardware_interface::CallbackReturn::ERROR;
     }
     if (gpio.parameters.find("type") == gpio.parameters.end()) {
       RCLCPP_ERROR_STREAM(logger_, "type is not found in gpio parameters");
-      exit(-1);
+      return hardware_interface::CallbackReturn::ERROR;
     }
 
     uint8_t id = static_cast<uint8_t>(stoi(gpio.parameters.at("ID")));
@@ -173,6 +281,10 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
       static_cast<uint8_t>(stoi(gpio.parameters.at("comm_id"))) : id;
     const std::string & type = gpio.parameters.at("type");
 
+    if (type != "dxl" && type != "virtual_dxl" && torqueRequested(gpio)) {
+      RCLCPP_ERROR(logger_, "Torque Enable requires a motor GPIO: %s", gpio.name.c_str());
+      return hardware_interface::CallbackReturn::ERROR;
+    }
     if (type == "dxl") {
       dxl_comm_id_id_.emplace_back(comm_id, id);
     } else if (type == "sensor") {
@@ -190,13 +302,144 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
         static_cast<uint16_t>(stoi(gpio.parameters.at("model_num"))));
     } else {
       RCLCPP_ERROR_STREAM(logger_, "Invalid DXL / Sensor type");
-      exit(-1);
+      return hardware_interface::CallbackReturn::ERROR;
     }
   }
 
-  if (dxl_comm_->SetupPort(port_name_, baud_rate_) != DxlError::OK) {
+  uint32_t optimized_sync_read_return_delay_us = 0;
+  const auto sync_deadline = info_.hardware_parameters.find("sync_read_rx_timeout_us");
+  if (sync_deadline != info_.hardware_parameters.end()) {
+    try {
+      size_t parsed = 0;
+      const auto deadline = std::stoul(sync_deadline->second, &parsed);
+      if (parsed != sync_deadline->second.size() || deadline == 0 || deadline > 100000) {
+        throw std::invalid_argument("sync read deadline out of range");
+      }
+      dxl_comm_->SetSyncReadRxTimeout(static_cast<uint32_t>(deadline));
+    } catch (const std::exception & error) {
+      RCLCPP_ERROR(logger_, "Invalid sync_read_rx_timeout_us: %s", error.what());
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+  }
+  int32_t optimized_sync_read_timeout_margin_us = 0;
+  uint32_t optimized_sync_read_rx_timeout_us = 500;
+  uint32_t optimized_sync_read_period_us = 0;
+  if (info_.hardware_parameters.find("optimized_sync_read_return_delay_us") !=
+    info_.hardware_parameters.end())
+  {
+    optimized_sync_read_return_delay_us = static_cast<uint32_t>(
+      std::stoul(info_.hardware_parameters.at("optimized_sync_read_return_delay_us")));
+  }
+  if (info_.hardware_parameters.find("optimized_sync_read_timeout_margin_us") !=
+    info_.hardware_parameters.end())
+  {
+    optimized_sync_read_timeout_margin_us = static_cast<int32_t>(
+      std::stol(info_.hardware_parameters.at("optimized_sync_read_timeout_margin_us")));
+  }
+  if (info_.hardware_parameters.find("optimized_sync_read_rx_timeout_us") !=
+    info_.hardware_parameters.end())
+  {
+    optimized_sync_read_rx_timeout_us = static_cast<uint32_t>(
+      std::stoul(info_.hardware_parameters.at("optimized_sync_read_rx_timeout_us")));
+  }
+  if (info_.hardware_parameters.find("optimized_sync_read_period_us") !=
+    info_.hardware_parameters.end())
+  {
+    optimized_sync_read_period_us = static_cast<uint32_t>(
+      std::stoul(info_.hardware_parameters.at("optimized_sync_read_period_us")));
+  }
+  if (optimized_sync_read_period_us > 0) {
+    optimized_sync_read_nominal_period_usec_ = static_cast<double>(optimized_sync_read_period_us);
+    optimized_sync_read_nominal_period_valid_ = true;
+  }
+  const auto read_only = info_.hardware_parameters.find("optimized_read_only");
+  if (read_only != info_.hardware_parameters.end() &&
+    (read_only->second == "true" || read_only->second == "1"))
+  {
+    if (!info_.joints.empty() ||
+      std::any_of(info_.gpios.begin(), info_.gpios.end(),
+      [](const auto & gpio) {return !gpio.command_interfaces.empty() || torqueRequested(gpio);}))
+    {
+      RCLCPP_ERROR(logger_, "optimized_read_only requires a sensor-only interface without torque");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    dxl_comm_->SetOptimizedReadOnly(true);
+  }
+  for (const auto & gpio : info_.gpios) {
+    if (gpio.parameters.at("type") != "sensor" ||
+      std::none_of(gpio.command_interfaces.begin(), gpio.command_interfaces.end(),
+      [](const auto & command) {return command.name == "Optimized Read Dummy";}))
+    {
+      continue;
+    }
+    if (gpio.command_interfaces.size() != 1 ||
+      info_.gpios.size() != 1 || !info_.joints.empty() ||
+      (read_only != info_.hardware_parameters.end() &&
+      (read_only->second == "true" || read_only->second == "1")))
+    {
+      RCLCPP_ERROR(logger_, "Unsupported command layout for sensor %s", gpio.name.c_str());
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    dxl_comm_->EnableSensorDummyByte();
+  }
+  dxl_comm_->ObserveOptimizedHolds(hold_warnings_);
+  if (!diagnostic_reporter_) {
+    hold_warning_timer_ = get_node()->create_wall_timer(std::chrono::milliseconds(200),
+        [holds = hold_warnings_, logger = logger_, component = info_.name, port = port_name_]() {
+          holds->report(logger, component, port);
+      });
+  }
+  uint32_t transport_us = 0;
+  const auto measured = info_.hardware_parameters.find("optimized_sync_read_transport_us");
+  if (measured != info_.hardware_parameters.end()) {
+    try {
+      size_t parsed = 0;
+      const auto value = std::stoul(measured->second, &parsed);
+      if (parsed != measured->second.size() || value > UINT16_MAX) {
+        throw std::invalid_argument("expected 0 through 65535 microseconds");
+      }
+      transport_us = static_cast<uint32_t>(value);
+    } catch (const std::exception & error) {
+      RCLCPP_ERROR(logger_, "Invalid optimized_sync_read_transport_us: %s", error.what());
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+  }
+  dxl_comm_->SetOptimizedSyncReadTiming(
+    optimized_sync_read_return_delay_us,
+    optimized_sync_read_timeout_margin_us,
+    optimized_sync_read_rx_timeout_us, transport_us);
+
+  diagnosticStage(diagnostics::Stage::Port);
+  std::optional<uint8_t> service_id;
+  const auto service = info_.hardware_parameters.find("dynamixel_hub_service_id");
+  if (service != info_.hardware_parameters.end()) {
+    unsigned parsed{};
+    const auto & text = service->second;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, parsed);
+    if (result.ec != std::errc{} || result.ptr != end || parsed > 252) {
+      RCLCPP_ERROR(logger_, "dynamixel_hub_service_id must be an integer in [0, 252]");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    service_id = static_cast<uint8_t>(parsed);
+  }
+  int busy_poll_us = Dynamixel::kDefaultBusyPollUs;
+  const auto busy_poll = info_.hardware_parameters.find("busy_poll_us");
+  if (busy_poll != info_.hardware_parameters.end()) {
+    const auto & text = busy_poll->second;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, busy_poll_us);
+    if (result.ec != std::errc{} || result.ptr != end || busy_poll_us < 0) {
+      RCLCPP_ERROR(logger_, "busy_poll_us must be a nonnegative integer in microseconds");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+  }
+  const auto port_result = dxl_comm_->SetupPort(port_name_, baud_rate_, service_id, busy_poll_us);
+  if (port_result != DxlError::OK) {
+    diagnosticStage(diagnostics::Stage::Port, -1, -1, port_result);
     return hardware_interface::CallbackReturn::ERROR;
   }
+  if (health_channel_) {health_channel_->baudRate(dxl_comm_->GetBaudRate());}
 
   std::vector<uint8_t> reboot_dxl;
   for (const hardware_interface::ComponentInfo & gpio : info_.gpios) {
@@ -226,7 +469,10 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
     if (requires_ping) {
       bool success = false;
       for (int attempt = 0; attempt < 10; ++attempt) {
-        if (dxl_comm_->InitDxlComm(comm_id, id) == DxlError::OK) {
+        diagnosticStage(diagnostics::Stage::DeviceInit, comm_id, id);
+        const auto init_result = dxl_comm_->InitDxlComm(comm_id, id);
+        diagnosticStage(diagnostics::Stage::DeviceInit, comm_id, id, init_result);
+        if (init_result == DxlError::OK) {
           success = true;
           break;
         }
@@ -244,7 +490,10 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
 
     if (type == "dxl" || type == "virtual_dxl") {
       std::vector<std::pair<uint8_t, uint8_t>> single_pair = {{comm_id, id}};
-      if (dxl_comm_->InitTorqueStates(single_pair, disable_torque_at_init) != DxlError::OK) {
+      diagnosticStage(diagnostics::Stage::TorqueInit, comm_id, id);
+      const auto torque_result = dxl_comm_->InitTorqueStates(single_pair, disable_torque_at_init);
+      if (torque_result != DxlError::OK) {
+        diagnosticStage(diagnostics::Stage::TorqueInit, comm_id, id, torque_result);
         RCLCPP_ERROR_STREAM(
           logger_,
           "[comm_id:" << static_cast<int>(comm_id) <<
@@ -253,6 +502,7 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
       }
     }
 
+    diagnosticStage(diagnostics::Stage::InitItems, comm_id, id);
     if (!InitItem(gpio)) {
       RCLCPP_ERROR_STREAM(
         logger_,
@@ -262,16 +512,19 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
     }
   }
 
+  diagnosticStage(diagnostics::Stage::ReadSetup);
   if (!InitDxlReadItems()) {
     RCLCPP_ERROR_STREAM(logger_, "Error: InitDxlReadItems");
     return hardware_interface::CallbackReturn::ERROR;
   }
 
+  diagnosticStage(diagnostics::Stage::WriteSetup);
   if (!InitDxlWriteItems()) {
     RCLCPP_ERROR_STREAM(logger_, "Error: InitDxlWriteItems");
     return hardware_interface::CallbackReturn::ERROR;
   }
 
+  diagnosticStage(diagnostics::Stage::Interfaces);
   if (num_of_transmissions_ != hdl_trans_commands_.size() &&
     num_of_transmissions_ != hdl_trans_states_.size())
   {
@@ -280,8 +533,6 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
         hdl_trans_commands_.size() << ", " << hdl_trans_states_.size());
     return hardware_interface::CallbackReturn::ERROR;
   }
-
-  dxl_status_ = DXL_OK;
 
   hdl_joint_states_.clear();
   for (const hardware_interface::ComponentInfo & joint : info_.joints) {
@@ -315,7 +566,10 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
       if (hardware_interface::HW_IF_POSITION != it.name &&
         hardware_interface::HW_IF_VELOCITY != it.name &&
         hardware_interface::HW_IF_ACCELERATION != it.name &&
-        hardware_interface::HW_IF_EFFORT != it.name)
+        hardware_interface::HW_IF_EFFORT != it.name &&
+        hardware_interface::HW_IF_PROPORTIONAL_GAIN != it.name &&
+        hardware_interface::HW_IF_DERIVATIVE_GAIN != it.name &&
+        hardware_interface::HW_IF_FEEDFORWARD != it.name)
       {
         RCLCPP_ERROR_STREAM(
           logger_, "Error: invalid joint command interface " << it.name);
@@ -348,220 +602,588 @@ hardware_interface::CallbackReturn DynamixelHardware::on_init(
     hdl_sensor_states_.push_back(temp_state);
   }
 
-  std::string str_dxl_state_pub_name = "dynamixel_hardware_interface/dxl_state";
-  if (info_.hardware_parameters.find("dynamixel_state_pub_msg_name") !=
-    info_.hardware_parameters.end())
-  {
-    str_dxl_state_pub_name = info_.hardware_parameters["dynamixel_state_pub_msg_name"];
-  }
-  dxl_state_pub_ = this->create_publisher<DynamixelStateMsg>(
-    str_dxl_state_pub_name, rclcpp::SystemDefaultsQoS());
-  dxl_state_pub_uni_ptr_ = std::make_unique<StatePublisher>(dxl_state_pub_);
-
-  size_t num_of_pub_data = hdl_trans_states_.size();
-  dxl_state_msg_.id.resize(num_of_pub_data);
-  dxl_state_msg_.dxl_hw_state.resize(num_of_pub_data);
-  dxl_state_msg_.torque_state.resize(num_of_pub_data);
-
-  using namespace std::placeholders;
-
-  // Get Dynamixel data service
-  std::string str_get_dxl_data_srv_name = "dynamixel_hardware_interface/get_dxl_data";
-  if (info_.hardware_parameters.find("get_dynamixel_data_srv_name") !=
-    info_.hardware_parameters.end())
-  {
-    str_get_dxl_data_srv_name = info_.hardware_parameters["get_dynamixel_data_srv_name"];
-  }
-  get_dxl_data_srv_ = create_service<dynamixel_interfaces::srv::GetDataFromDxl>(
-    str_get_dxl_data_srv_name,
-    std::bind(&DynamixelHardware::get_dxl_data_srv_callback, this, _1, _2));
-
-  // Set Dynamixel data service
-  std::string str_set_dxl_data_srv_name = "dynamixel_hardware_interface/set_dxl_data";
-  if (info_.hardware_parameters.find("set_dynamixel_data_srv_name") !=
-    info_.hardware_parameters.end())
-  {
-    str_set_dxl_data_srv_name = info_.hardware_parameters["set_dynamixel_data_srv_name"];
-  }
-  set_dxl_data_srv_ = create_service<dynamixel_interfaces::srv::SetDataToDxl>(
-    str_set_dxl_data_srv_name,
-    std::bind(&DynamixelHardware::set_dxl_data_srv_callback, this, _1, _2));
-
-  // Reboot Dynamixel service
-  std::string str_reboot_dxl_srv_name = "dynamixel_hardware_interface/reboot_dxl";
-  if (info_.hardware_parameters.find("reboot_dxl_srv_name") != info_.hardware_parameters.end()) {
-    str_reboot_dxl_srv_name = info_.hardware_parameters["reboot_dxl_srv_name"];
-  }
-  reboot_dxl_srv_ = create_service<dynamixel_interfaces::srv::RebootDxl>(
-    str_reboot_dxl_srv_name,
-    std::bind(&DynamixelHardware::reboot_dxl_srv_callback, this, _1, _2));
-
-  // Set Dynamixel torque service
-  std::string str_set_dxl_torque_srv_name = "dynamixel_hardware_interface/set_dxl_torque";
-  if (info_.hardware_parameters.find("set_dxl_torque_srv_name") !=
-    info_.hardware_parameters.end())
-  {
-    str_set_dxl_torque_srv_name = info_.hardware_parameters["set_dxl_torque_srv_name"];
-  }
-  set_dxl_torque_srv_ = create_service<std_srvs::srv::SetBool>(
-    str_set_dxl_torque_srv_name,
-    std::bind(&DynamixelHardware::set_dxl_torque_srv_callback, this, _1, _2));
+  state_mapping_.bind(
+    hdl_joint_states_, hdl_trans_states_, transmission_to_joint_matrix_, ros2_to_dxl_state_map,
+    use_revolute_to_prismatic_ ? conversion_joint_name_ : "", hardware_interface::HW_IF_POSITION);
+  command_mapping_.bind(
+    hdl_trans_commands_, hdl_joint_commands_, joint_to_transmission_matrix_, dxl_to_ros2_cmd_map,
+    use_revolute_to_prismatic_ ? conversion_dxl_name_ : "", "Goal Position");
+  sensor_bindings_ = detail::bindSensors(hdl_sensor_states_, hdl_gpio_sensor_states_);
 
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
-std::vector<hardware_interface::StateInterface>
-DynamixelHardware::export_state_interfaces()
+void DynamixelHardware::setupDiagnostics()
 {
-  std::vector<hardware_interface::StateInterface> state_interfaces;
-
-  try {
-    for (auto it : hdl_trans_states_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_,
-            "Interface name vector size mismatch for " << it.name <<
-              ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
-        }
-        state_interfaces.emplace_back(
-          hardware_interface::StateInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
-      }
-    }
-    for (auto it : hdl_joint_states_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_, "Interface name vector size mismatch for joint " << it.name <<
-              ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
-        }
-        state_interfaces.emplace_back(
-          hardware_interface::StateInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
-      }
-    }
-    for (auto it : hdl_sensor_states_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_, "Interface name vector size mismatch for sensor " << it.name <<
-              ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
-        }
-        state_interfaces.emplace_back(
-          hardware_interface::StateInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
-      }
-    }
-    for (auto it : hdl_gpio_controller_states_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_, "Interface name vector size mismatch for gpio controller " << it.name <<
-              ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
-        }
-        state_interfaces.emplace_back(
-          hardware_interface::StateInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
-      }
-    }
-  } catch (const std::exception & e) {
-    RCLCPP_ERROR_STREAM(logger_, "Error in export_state_interfaces: " << e.what());
+  const auto & parameters = info_.hardware_parameters;
+  const auto enabled = parameters.find("diagnostics_enabled");
+  if (enabled == parameters.end()) {return;}
+  auto enabled_value = enabled->second;
+  std::transform(enabled_value.begin(), enabled_value.end(), enabled_value.begin(),
+    [](unsigned char character) {return std::tolower(character);});
+  if (enabled_value == "false" || enabled_value == "0") {
+    return;
   }
-
-  return state_interfaces;
+  if (enabled_value != "true" && enabled_value != "1") {
+    throw std::invalid_argument("diagnostics_enabled must be true/false or 1/0");
+  }
+  auto parameter = [&parameters](const char * key, const char * fallback) {
+      const auto found = parameters.find(key);
+      return found == parameters.end() ? std::string(fallback) : found->second;
+    };
+  auto evidence = parameter("diagnostics_response_evidence_enabled", "false");
+  std::transform(evidence.begin(), evidence.end(), evidence.begin(),
+    [](unsigned char character) {return std::tolower(character);});
+  if (evidence != "true" && evidence != "false" && evidence != "1" && evidence != "0") {
+    throw std::invalid_argument("diagnostics_response_evidence_enabled must be true/false or 1/0");
+  }
+  diagnostics_response_evidence_enabled_ = evidence == "true" || evidence == "1";
+  const auto scope = parameter("diagnostics_device_scope", "all");
+  if (scope != "all" && scope != "direct_motors") {
+    throw std::invalid_argument("diagnostics_device_scope must be all or direct_motors");
+  }
+  diagnostic_devices_.clear();
+  for (const auto & gpio : info_.gpios) {
+    const auto type = gpio.parameters.find("type");
+    if (scope == "direct_motors" &&
+      (type == gpio.parameters.end() || type->second != "dxl"))
+    {
+      continue;
+    }
+    const auto id = std::stoi(gpio.parameters.at("ID"));
+    const auto comm = gpio.parameters.find("comm_id");
+    const auto comm_id = comm == gpio.parameters.end() ? id : std::stoi(comm->second);
+    if (id < 0 || id > 252 || comm_id < 0 || comm_id > 252) {
+      throw std::invalid_argument("diagnostics: device ID outside 0..252");
+    }
+    bool already_listed = false;
+    for (auto & device : diagnostic_devices_) {
+      if (device.comm_id == comm_id && device.id == id) {
+        // A physical device can expose both sensor and controller GPIO blocks.
+        device.name += "," + gpio.name;
+        already_listed = true;
+        break;
+      }
+    }
+    if (!already_listed) {
+      const auto joint = gpio.parameters.find("diagnostic_joint");
+      diagnostic_devices_.push_back({comm_id, id, gpio.name,
+          joint == gpio.parameters.end() ? "" : joint->second,
+          type == gpio.parameters.end() ? "" : type->second});
+    }
+  }
+  if (scope == "direct_motors" && diagnostic_devices_.empty()) {
+    throw std::invalid_argument("direct_motors diagnostics found no dxl GPIOs");
+  }
+  health_channel_ = std::make_unique<diagnostics::HealthChannel>(diagnostic_devices_.size());
+  health_channel_->responseState(diagnostics_response_evidence_enabled_, false, false, 0, 0);
+  diagnosticStage(diagnostics::Stage::Parameters);
+  diagnostic_reporter_ = std::make_unique<diagnostics::DiagnosticReporter>(
+    get_node(), *health_channel_, info_.name, parameter("port_name", "unknown"),
+    diagnostic_devices_,
+    std::stod(parameter("diagnostics_publish_rate", "5")),
+    std::stod(parameter("diagnostics_stale_timeout_ms", "500")), hold_warnings_);
+  const auto env_directory = std::getenv("DHI_DIAGNOSTICS_STARTUP_DIRECTORY");
+  const auto env_run = std::getenv("DHI_DIAGNOSTICS_RUN_ID");
+  const auto directory = parameter(
+    "diagnostics_startup_directory", env_directory ? env_directory : "");
+  const auto run_id = parameter("diagnostics_run_id", env_run ? env_run : "");
+  if (!directory.empty() || !run_id.empty()) {
+    startup_journal_ = std::make_unique<diagnostics::StartupJournal>(directory, run_id, info_.name);
+  }
 }
 
-std::vector<hardware_interface::CommandInterface>
-DynamixelHardware::export_command_interfaces()
+void DynamixelHardware::recordStartupDiagnostics()
 {
-  std::vector<hardware_interface::CommandInterface> command_interfaces;
+  if (!startup_journal_ || !health_channel_) {return;}
+  const auto port = info_.hardware_parameters.find("port_name");
+  startup_journal_->record(
+    health_channel_->ownerSnapshot(),
+    port == info_.hardware_parameters.end() ? "unknown" : port->second, diagnostic_devices_);
+}
 
-  try {
-    for (auto it : hdl_trans_commands_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_, "Interface name vector size mismatch for " << it.name <<
-              ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
+void DynamixelHardware::bindDiagnostics()
+{
+  if (!health_channel_) {return;}
+  health_channel_->busProtocol(dxl_comm_->GetBusProtocol());
+  for (std::size_t i = 0; i < diagnostic_devices_.size(); ++i) {
+    const auto & identity = diagnostic_devices_[i];
+    health_channel_->setFirmwareVersion(
+      i, dxl_comm_->GetFirmwareVersion(identity.comm_id, identity.id));
+    const double * error_code = nullptr;
+    const double * hardware_error = nullptr;
+    const double * estop_active = nullptr;
+    const double * imu_count = nullptr, * imu_sequence = nullptr, * imu_validity = nullptr;
+    const double * imu_latched = nullptr, * imu_orientation = nullptr, * imu_gyro_cal = nullptr;
+    bool in_read_group = false;
+    for (const auto * handlers :
+      {&hdl_trans_states_, &hdl_gpio_sensor_states_, &hdl_gpio_controller_states_})
+    {
+      for (const auto & handler : *handlers) {
+        if (handler.comm_id != identity.comm_id || handler.id != identity.id) {continue;}
+        in_read_group |= !handler.interface_name_vec.empty();
+        for (std::size_t j = 0; j < handler.interface_name_vec.size(); ++j) {
+          if (handler.interface_name_vec[j] == "Error Code") {
+            error_code = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "Hardware Error Status") {
+            hardware_error = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "E-stop Active") {
+            estop_active = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "IMU Sample Count") {
+            imu_count = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "IMU Sequence") {
+            imu_sequence = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "IMU Validity Flags") {
+            imu_validity = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "IMU Latched Fault Flags") {
+            imu_latched = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "Orientation Status") {
+            imu_orientation = handler.value_ptr_vec[j].get();
+          } else if (handler.interface_name_vec[j] == "Gyro Cal Status") {
+            imu_gyro_cal = handler.value_ptr_vec[j].get();
+          }
         }
-        command_interfaces.emplace_back(
-          hardware_interface::CommandInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
       }
     }
-    for (auto it : hdl_joint_commands_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_, "Interface name vector size mismatch for joint " << it.name <<
-              ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
-        }
-        command_interfaces.emplace_back(
-          hardware_interface::CommandInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
-      }
-    }
-    for (auto it : hdl_gpio_controller_commands_) {
-      for (size_t i = 0; i < it.value_ptr_vec.size(); i++) {
-        if (i >= it.interface_name_vec.size()) {
-          RCLCPP_ERROR_STREAM(
-            logger_, "Interface name vector size mismatch for gpio controller " <<
-              it.name << ". Expected size: " << it.value_ptr_vec.size() <<
-              ", Actual size: " << it.interface_name_vec.size());
-          continue;
-        }
-        command_interfaces.emplace_back(
-          hardware_interface::CommandInterface(
-            it.name, it.interface_name_vec.at(i), it.value_ptr_vec.at(i).get()));
-      }
-    }
-  } catch (const std::exception & e) {
-    RCLCPP_ERROR_STREAM(logger_, "Error in export_command_interfaces: " << e.what());
+    health_channel_->bind(i, error_code, hardware_error, in_read_group, estop_active);
+    health_channel_->bindImu(
+      i, imu_count, imu_sequence, imu_validity, imu_latched, imu_orientation, imu_gyro_cal);
   }
+}
 
-  return command_interfaces;
+void DynamixelHardware::diagnosticStage(diagnostics::Stage stage, int comm_id, int id, int result)
+{
+  if (health_channel_) {
+    health_channel_->stage({stage, comm_id, id, result}, diagnostics::steadyNowNs());
+  }
+}
+
+DxlError DynamixelHardware::readWithDiagnostics(double period_ms)
+{
+  auto result = dxl_comm_->ReadMultiDxlData(period_ms);
+  if (command_snapshot_deferred_ && dxl_comm_->OptimizedSyncReadConfigured() &&
+    result == DxlError::OK && !dxl_comm_->DidReadReceive())
+  {
+    // An unsent command must not reset the read timeout.
+    result = DxlError::OPTIMIZED_NO_TRANSFER;
+  }
+  if (health_channel_) {
+    const auto sdk = dxl_comm_->LastReadSdkResult();
+    health_channel_->busProtocol(dxl_comm_->GetBusProtocol());
+    const auto now_ns = diagnostics::steadyNowNs();
+    if (diagnostics_response_evidence_enabled_) {
+      const auto & evidence = dxl_comm_->LastResponseEvidence();
+      const bool current = dxl_comm_->ResponseEvidenceCurrent() && sdk.valid && sdk.result != 0;
+      if (evidence.sequence && (evidence.sequence != response_last_sequence_ ||
+        evidence.generation != response_last_generation_))
+      {
+        auto copy = evidence; copy.captured_ns = now_ns;
+        health_channel_->response(copy);
+        response_last_sequence_ = evidence.sequence;
+        response_last_generation_ = evidence.generation;
+      }
+      health_channel_->responseState(true, dxl_comm_->ResponseEvidenceSupported(), current,
+        evidence.generation, evidence.sequence);
+    }
+    if (result == DxlError::OPTIMIZED_NO_TRANSFER) {
+      health_channel_->readWithoutTransfer(now_ns);
+    } else {
+      if (result == DxlError::OK && dxl_comm_->DidReadReceive()) {
+        health_channel_->receivedGroup(now_ns);
+      }
+      health_channel_->read(result, dxl_comm_->DidReadReceive(), now_ns, sdk.valid, sdk.result);
+    }
+  }
+  return result;
+}
+
+std::vector<hardware_interface::StateInterface::ConstSharedPtr>
+DynamixelHardware::on_export_state_interfaces()
+{
+  if (exported_states_.empty()) {
+    for (const auto * handlers :
+      {&hdl_trans_states_, &hdl_joint_states_, &hdl_sensor_states_, &hdl_gpio_controller_states_})
+    {
+      for (const auto & handler : *handlers) {
+        if (handler.interface_name_vec.size() != handler.value_ptr_vec.size()) {
+          throw std::runtime_error("State interface storage mismatch: " + handler.name);
+        }
+        for (size_t i = 0; i < handler.value_ptr_vec.size(); ++i) {
+          auto interface = std::make_shared<hardware_interface::StateInterface>(
+            handler.name, handler.interface_name_vec[i]);
+          exported_states_.push_back({interface, handler.value_ptr_vec[i]});
+        }
+      }
+    }
+  }
+  if (!publishExportedStates()) {throw std::runtime_error("Cannot initialize state interfaces");}
+  std::vector<hardware_interface::StateInterface::ConstSharedPtr> interfaces;
+  interfaces.reserve(exported_states_.size());
+  for (const auto & binding : exported_states_) {
+    interfaces.push_back(binding.interface);
+  }
+  return interfaces;
+}
+
+std::vector<hardware_interface::CommandInterface::SharedPtr>
+DynamixelHardware::on_export_command_interfaces()
+{
+  if (exported_commands_.empty()) {
+    struct CommandStorage
+    {
+      double value;
+      hardware_interface::CommandInterface interface;
+
+      CommandStorage(const std::string & name, const std::string & field, double initial_value)
+      : value(initial_value), interface(name, field, &value) {}
+    };
+
+    for (const auto * handlers :
+      {&hdl_trans_commands_, &hdl_joint_commands_, &hdl_gpio_controller_commands_})
+    {
+      for (const auto & handler : *handlers) {
+        if (handler.interface_name_vec.size() != handler.value_ptr_vec.size()) {
+          throw std::runtime_error("Command interface storage mismatch: " + handler.name);
+        }
+        for (size_t i = 0; i < handler.value_ptr_vec.size(); ++i) {
+          const auto & value = handler.value_ptr_vec[i];
+          auto storage = std::make_shared<CommandStorage>(
+            handler.name, handler.interface_name_vec[i], *value);
+          // ROS handles can outlive the hardware interface.
+          hardware_interface::CommandInterface::SharedPtr interface(storage, &storage->interface);
+          exported_commands_.push_back({std::move(interface), value, &storage->value});
+        }
+      }
+    }
+    command_read_locks_.reserve(exported_commands_.size());
+  }
+  if (!publishExportedCommands()) {
+    throw std::runtime_error("Cannot initialize command interfaces");
+  }
+  std::vector<hardware_interface::CommandInterface::SharedPtr> interfaces;
+  interfaces.reserve(exported_commands_.size());
+  for (const auto & binding : exported_commands_) {
+    interfaces.push_back(binding.interface);
+  }
+  return interfaces;
+}
+
+bool DynamixelHardware::publishExportedStates()
+{
+  bool all_published = true;
+  for (const auto & binding : exported_states_) {
+    if (!binding.interface->set_value(*binding.value)) {all_published = false;}
+  }
+  return all_published;
+}
+
+bool DynamixelHardware::publishExportedCommands()
+{
+  for (const auto & binding : exported_commands_) {
+    if (!binding.interface->set_value(*binding.value)) {return false;}
+  }
+  return true;
+}
+
+bool DynamixelHardware::readExportedCommands()
+{
+  // Lock every command on the port before copying. Release all locks before bus I/O.
+  using Clock = std::chrono::steady_clock;
+  constexpr auto retry_window = std::chrono::microseconds(50);
+  Clock::time_point deadline{};
+  std::shared_mutex * busy_mutex = nullptr;
+  do {
+    if (busy_mutex && !std::shared_lock(*busy_mutex, std::try_to_lock).owns_lock()) {
+      continue;
+    }
+    busy_mutex = nullptr;
+    for (const auto & binding : exported_commands_) {
+      auto & mutex = binding.interface->get_mutex();
+      if (!command_read_locks_.emplace_back(mutex, std::try_to_lock).owns_lock()) {
+        busy_mutex = &mutex;
+        break;
+      }
+    }
+    if (!busy_mutex) {
+      for (const auto & binding : exported_commands_) {
+        *binding.value = *binding.ros_value;
+      }
+    }
+    command_read_locks_.clear();
+    if (!busy_mutex) {return true;}
+
+    if (deadline == Clock::time_point{}) {deadline = Clock::now() + retry_window;}
+  } while (Clock::now() < deadline);
+  return false;
+}
+
+hardware_interface::CallbackReturn DynamixelHardware::on_error(const rclcpp_lifecycle::State &)
+{
+  // The controller manager calls this with the async worker paused. Avoid blocking I/O.
+  if (recovery_enabled_) {recovery_required_ = true;}
+  if (health_channel_) {
+    health_channel_->phase(diagnostics::Phase::Failed, diagnostics::steadyNowNs());
+  }
+  return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn DynamixelHardware::on_cleanup(const rclcpp_lifecycle::State &)
+{
+  if (recovery_enabled_) {recovery_required_ = true;}
+  return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn DynamixelHardware::on_configure(const rclcpp_lifecycle::State &)
+{
+  if (!recovery_required_) {
+    if (torque_off_unconfirmed_ && !confirmTorqueOff()) {
+      return hardware_interface::CallbackReturn::FAILURE;
+    }
+    return hardware_interface::CallbackReturn::SUCCESS;
+  }
+  try {
+    if (prepareRecovery()) {
+      if (!publishExportedStates() || !publishExportedCommands()) {
+        throw std::runtime_error("Cannot synchronize recovered interfaces");
+      }
+      // Jazzy 4.45.2 retains the previous async error across configure().
+      prepare_for_activation();
+      if (health_channel_) {
+        health_channel_->phase(diagnostics::Phase::Inactive, diagnostics::steadyNowNs());
+      }
+      return hardware_interface::CallbackReturn::SUCCESS;
+    }
+  } catch (const std::exception & error) {
+    if (health_channel_) {health_channel_->failure(error.what(), diagnostics::steadyNowNs());}
+    RCLCPP_ERROR(logger_, "Recovery preparation failed: %s", error.what());
+  }
+  if (health_channel_) {
+    health_channel_->phase(diagnostics::Phase::Failed, diagnostics::steadyNowNs());
+  }
+  return hardware_interface::CallbackReturn::FAILURE;
+}
+
+bool DynamixelHardware::prepareRecovery()
+{
+  if (!dxl_comm_ || dxl_comm_id_id_.empty() || !virtual_dxl_comm_id_id_.empty() ||
+    !sensor_comm_id_id_.empty() || !controller_comm_id_id_.empty())
+  {
+    throw std::runtime_error("Recovery currently supports physical DXL-only components");
+  }
+  dxl_comm_->ResetCommunicationForRecovery();
+  optimized_sync_read_rx_time_valid_ = false;
+  for (const auto & device : dxl_comm_id_id_) {
+    if (device.first != device.second) {
+      throw std::runtime_error("Recovery requires physical DXL IDs without comm_id remapping");
+    }
+    diagnosticStage(diagnostics::Stage::DeviceInit, device.first, device.second);
+    const auto result = dxl_comm_->InitDxlCommForRecovery(device.first, device.second);
+    diagnosticStage(diagnostics::Stage::DeviceInit, device.first, device.second, result);
+    if (result != DxlError::OK) {return false;}
+  }
+  for (const auto & device : dxl_comm_id_id_) {
+    diagnosticStage(diagnostics::Stage::TorqueInit, device.first, device.second);
+    auto result = dxl_comm_->InitTorqueStates({device}, true);
+    uint32_t enabled = 1;
+    if (result == DxlError::OK) {
+      result = dxl_comm_->ReadItem(device.first, device.second, "Torque Enable", enabled);
+    }
+    if (result == DxlError::OK && enabled != 0) {result = DxlError::ITEM_WRITE_FAIL;}
+    diagnosticStage(diagnostics::Stage::TorqueInit, device.first, device.second, result);
+    if (result != DxlError::OK) {return false;}
+  }
+  hardware_started_ = false;
+  torque_off_unconfirmed_ = false;
+  torque_enabled_comm_id_id_.clear();
+  for (const auto & gpio : info_.gpios) {
+    const auto id = static_cast<uint8_t>(stoi(gpio.parameters.at("ID")));
+    diagnosticStage(diagnostics::Stage::InitItems, id, id);
+    if (!InitItem(gpio)) {return false;}
+  }
+  diagnosticStage(diagnostics::Stage::ReadSetup);
+  if (!InitDxlReadItems(true)) {return false;}
+  diagnosticStage(diagnostics::Stage::WriteSetup);
+  if (!InitDxlWriteItems(true)) {return false;}
+  const auto result = dxl_comm_->ReadConfiguredItemsForRecovery();
+  if (health_channel_) {
+    health_channel_->read(result, result == DxlError::OK, diagnostics::steadyNowNs(), false, 0);
+  }
+  if (CheckError(result) != DxlError::OK) {return false;}
+  for (const auto & state : hdl_trans_states_) {
+    bool has_fault = false;
+    bool has_position = false;
+    for (size_t i = 0; i < state.interface_name_vec.size(); ++i) {
+      const auto & name = state.interface_name_vec[i];
+      const double value = *state.value_ptr_vec[i];
+      if (!std::isfinite(value)) {return false;}
+      if (name == "Error Code" || name == "Hardware Error Status") {
+        has_fault = true;
+        if (value != 0.0) {return false;}
+      }
+      if (name == "Present Position") {has_position = true;}
+    }
+    if (!has_fault || !has_position) {
+      throw std::runtime_error("Recovery requires position and fault registers for every motor");
+    }
+  }
+  CalcTransmissionToJoint();
+  for (auto & command : hdl_joint_commands_) {
+    for (auto & value : command.value_ptr_vec) {
+      *value = 0.0;
+    }
+  }
+  for (auto & command : hdl_trans_commands_) {
+    for (auto & value : command.value_ptr_vec) {
+      *value = 0.0;
+    }
+  }
+  SyncJointCommandWithStates();
+  CalcJointToTransmission();
+  is_read_in_error_ = false;
+  read_error_duration_ = rclcpp::Duration(0, 0);
+  return true;
+}
+
+bool DynamixelHardware::confirmTorqueOff()
+{
+  dxl_comm_->ResetOptimizedSyncReadPipeline();
+  torque_off_unconfirmed_ = !dxl_comm_->DisableTorqueAndVerify(torque_enabled_comm_id_id_);
+  return !torque_off_unconfirmed_;
+}
+
+hardware_interface::CallbackReturn DynamixelHardware::rollbackActivation(const std::string & reason)
+{
+  const bool confirmed = confirmTorqueOff();
+  hardware_started_ = false;
+  recovery_required_ = recovery_enabled_;
+  const auto detail = reason +
+    (confirmed ? "; torque OFF confirmed" : "; torque OFF could not be confirmed");
+  RCLCPP_ERROR(logger_, "Activation failed [%s]: %s", info_.name.c_str(), detail.c_str());
+  if (health_channel_) {
+    health_channel_->failure(detail.c_str(), diagnostics::steadyNowNs());
+  }
+  return hardware_interface::CallbackReturn::ERROR;
 }
 
 hardware_interface::CallbackReturn DynamixelHardware::on_activate(
   [[maybe_unused]] const rclcpp_lifecycle::State & previous_state)
 {
-  return start();
+  command_snapshot_deferred_ = false;
+  if (torque_off_unconfirmed_) {
+    RCLCPP_ERROR(logger_, "Activation denied until configure confirms torque OFF");
+    return hardware_interface::CallbackReturn::FAILURE;
+  }
+  if (recovery_required_) {
+    RCLCPP_WARN(logger_, "Reload the hardware component before activation after recovery.");
+    return hardware_interface::CallbackReturn::FAILURE;
+  }
+  try {
+    diagnosticStage(diagnostics::Stage::Activation);
+    if (health_channel_) {
+      health_channel_->phase(diagnostics::Phase::Activating, diagnostics::steadyNowNs());
+    }
+    const auto result = start();
+    if (result == hardware_interface::CallbackReturn::SUCCESS &&
+      (!publishExportedStates() || !publishExportedCommands()))
+    {
+      return rollbackActivation("cannot publish exported interfaces");
+    }
+    if (health_channel_ && result != hardware_interface::CallbackReturn::FAILURE) {
+      health_channel_->phase(
+        result == hardware_interface::CallbackReturn::SUCCESS ?
+        diagnostics::Phase::Running : diagnostics::Phase::Failed, diagnostics::steadyNowNs());
+    }
+    return result;
+  } catch (const std::exception & error) {
+    return rollbackActivation(error.what());
+  }
 }
 
 hardware_interface::CallbackReturn DynamixelHardware::on_deactivate(
   [[maybe_unused]] const rclcpp_lifecycle::State & previous_state)
 {
-  return stop();
+  const auto result = stop();
+  if (health_channel_) {
+    health_channel_->phase(diagnostics::Phase::Inactive, diagnostics::steadyNowNs());
+  }
+  return result;
+}
+
+bool DynamixelHardware::exchangeAtStartup(InitialRequest request, StartupBudget & budget)
+{
+  using Clock = std::chrono::steady_clock;
+  using Milliseconds = std::chrono::duration<double, std::milli>;
+  const bool position = request == InitialRequest::Position;
+  while (true) {
+    const auto sent = position ? dxl_comm_->RequestOptimizedRead() : dxl_comm_->WriteMultiDxlData();
+    if (sent != DxlError::OK) {
+      RCLCPP_ERROR(logger_, "Initial request transmission failed");
+      return false;
+    }
+
+    // Drain the reply from the previous write before sending a unicast torque command.
+    const auto read_start = Clock::now();
+    const auto result = readWithDiagnostics(0.0);
+    const auto sdk = dxl_comm_->LastReadSdkResult();
+    if (result == DxlError::SYNC_READ_FAIL && budget.retry_available &&
+      dxl_comm_->OptimizedSyncReadConfigured() && dxl_comm_->DidOptimizedSyncReadAttempt() &&
+      sdk.valid && (sdk.result == COMM_RX_TIMEOUT || sdk.result == COMM_RX_CORRUPT) &&
+      (position || dxl_comm_->CanReplayInitialCommand()))
+    {
+      constexpr auto quiet = std::chrono::milliseconds(1);
+      const auto timeout = Milliseconds(dxl_comm_->GetOptimizedSyncReadRxTimeoutMs());
+      const auto deadline = budget.started + Milliseconds(start_timeout_ms_);
+      if (Clock::now() + quiet + timeout < deadline) {
+        budget.retry_available = false;
+        RCLCPP_WARN(logger_, "Missing or corrupt initial response, retrying once before torque");
+        std::this_thread::sleep_for(quiet);
+        dxl_comm_->ResetOptimizedSyncReadPipeline();
+        if (Clock::now() + timeout < deadline) {continue;}
+      }
+    }
+    if (CheckError(result) != DxlError::OK) {return false;}
+    if (budget.require_optimized && !dxl_comm_->OptimizedStartupStatusOk()) {return false;}
+    if (!position && dxl_comm_->DidOptimizedSyncReadAttempt()) {
+      optimized_sync_read_last_rx_time_ = read_start;
+      optimized_sync_read_rx_time_valid_ = true;
+    }
+    return true;
+  }
 }
 
 hardware_interface::CallbackReturn DynamixelHardware::start()
 {
-  rclcpp::Time start_time = this->now();
-  rclcpp::Duration error_duration(0, 0);
-  while (true) {
-    dxl_comm_err_ = CheckError(dxl_comm_->ReadMultiDxlData(0.0));
-    if (dxl_comm_err_ == DxlError::OK) {
+  if (health_channel_) {health_channel_->resetTiming();}
+  dxl_comm_->ResetByteOutputs();
+  const auto start_time = std::chrono::steady_clock::now();
+  const bool pipelined =
+    dxl_comm_->GetBusProtocol().write == diagnostics::GroupWrite::ReadAfterWrite;
+  StartupBudget budget{start_time, dxl_comm_->OptimizedSyncReadConfigured(), pipelined};
+  // Priming returns OK without a sample. Seed position commands from measured positions.
+  const auto commands_position = [](const auto & joint) {
+      const auto & names = joint.interface_name_vec;
+      return std::find(names.begin(), names.end(), hardware_interface::HW_IF_POSITION) !=
+             names.end();
+    };
+  const bool need_position =
+    std::any_of(hdl_joint_commands_.begin(), hdl_joint_commands_.end(), commands_position);
+  if (pipelined && need_position && !exchangeAtStartup(InitialRequest::Position, budget)) {
+    dxl_comm_->ResetOptimizedSyncReadPipeline();
+    RCLCPP_ERROR(logger_, "Initial position missing, activation stopped before command write");
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  while (!pipelined) {
+    const auto read_result = CheckError(readWithDiagnostics(0.0));
+    if (read_result == DxlError::OK) {
       break;
     }
-    error_duration = this->now() - start_time;
-    if (error_duration.seconds() * 1000 >= err_timeout_ms_) {
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start_time).count();
+    if (elapsed_ms >= start_timeout_ms_) {
       RCLCPP_ERROR_STREAM(
         logger_,
-        "Dynamixel Start Fail (Timeout: " << error_duration.seconds() * 1000 << "ms/" <<
-          err_timeout_ms_ << "ms): " << Dynamixel::DxlErrorToString(dxl_comm_err_));
+        "Dynamixel Start Fail (Timeout: " << elapsed_ms << "ms/" <<
+          start_timeout_ms_ << "ms): " << Dynamixel::DxlErrorToString(read_result));
       return hardware_interface::CallbackReturn::ERROR;
     }
   }
@@ -572,7 +1194,11 @@ hardware_interface::CallbackReturn DynamixelHardware::start()
 
   CalcJointToTransmission();
 
-  dxl_comm_->WriteMultiDxlData();
+  if (!exchangeAtStartup(InitialRequest::Command, budget)) {
+    dxl_comm_->ResetOptimizedSyncReadPipeline();
+    RCLCPP_ERROR(logger_, "Initial exchange failed, activation stopped before torque enable");
+    return hardware_interface::CallbackReturn::ERROR;
+  }
 
   if (torque_enabled_comm_id_id_.size() > 0) {
     RCLCPP_INFO_STREAM(logger_, "Enabling torque for Dynamixels");
@@ -580,11 +1206,15 @@ hardware_interface::CallbackReturn DynamixelHardware::start()
       if (dxl_comm_->DynamixelEnable(torque_enabled_comm_id_id_) == DxlError::OK) {
         break;
       }
+      if (i == 9) {
+        return rollbackActivation("torque enable failed");
+      }
       RCLCPP_ERROR_STREAM(logger_, "Failed to enable torque for Dynamixels, retry...");
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   }
 
+  hardware_started_ = true;
   RCLCPP_INFO_STREAM(logger_, "Dynamixel Hardware Start!");
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -592,133 +1222,177 @@ hardware_interface::CallbackReturn DynamixelHardware::start()
 
 hardware_interface::CallbackReturn DynamixelHardware::stop()
 {
+  if (torque_off_unconfirmed_ && !confirmTorqueOff()) {
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  if (!hardware_started_) {
+    return hardware_interface::CallbackReturn::SUCCESS;
+  }
+
   if (dxl_comm_) {
+    dxl_comm_->ResetOptimizedSyncReadPipeline();
     dxl_comm_->DynamixelDisable(dxl_comm_id_id_);
+    dxl_comm_->ResetOptimizedSyncReadPipeline();
     dxl_comm_->DynamixelDisable(virtual_dxl_comm_id_id_);
+    dxl_comm_->ResetOptimizedSyncReadPipeline();
   } else {
     RCLCPP_ERROR_STREAM(logger_, "Dynamixel Hardware Stop Fail : dxl_comm_ is nullptr");
     return hardware_interface::CallbackReturn::ERROR;
   }
 
+  hardware_started_ = false;
   RCLCPP_INFO_STREAM(logger_, "Dynamixel Hardware Stop!");
 
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
 hardware_interface::return_type DynamixelHardware::read(
+  const rclcpp::Time & time, const rclcpp::Duration & period)
+{
+  if (!health_channel_) {return readCycle(time, period);}
+  const auto start = diagnostics::steadyNowNs();
+  const auto previous = health_channel_->validGroupResponses();
+  const auto result = readCycle(time, period);
+  const bool new_rx = previous != health_channel_->validGroupResponses() &&
+    dxl_comm_->OptimizedSyncReadConfigured() && dxl_comm_->DidOptimizedSyncReadReceive();
+  health_channel_->readTiming(start, diagnostics::steadyNowNs(),
+    new_rx ? dxl_comm_->lastResponseArrivalNs() : 0);
+  return result;
+}
+
+hardware_interface::return_type DynamixelHardware::readCycle(
   [[maybe_unused]] const rclcpp::Time & time, const rclcpp::Duration & period)
 {
+  if (recovery_required_) {return hardware_interface::return_type::OK;}
   double period_ms = period.seconds() * 1000;
 
-  if (dxl_status_ == REBOOTING) {
-    RCLCPP_ERROR_STREAM(logger_, "Dynamixel Read Fail : REBOOTING");
-    return hardware_interface::return_type::ERROR;
-  } else if (dxl_status_ == DXL_OK || dxl_status_ == COMM_ERROR || dxl_status_ == HW_ERROR) {
-    dxl_comm_err_ = CheckError(dxl_comm_->ReadMultiDxlData(period_ms));
-    if (dxl_comm_err_ != DxlError::OK && dxl_comm_err_ != DxlError::DXL_HARDWARE_ERROR) {
-      if (!is_read_in_error_) {
-        is_read_in_error_ = true;
-        read_error_duration_ = rclcpp::Duration(0, 0);
-      }
-      read_error_duration_ = read_error_duration_ + period;
+  const auto optimized_sync_read_start_time = std::chrono::steady_clock::now();
+  auto read_result = readWithDiagnostics(period_ms);
+  const bool no_transfer = read_result == DxlError::OPTIMIZED_NO_TRANSFER;
+  if (!no_transfer) {read_result = CheckError(read_result);}
+  if (!no_transfer && read_result != DxlError::OK) {
+    (void)publishExportedStates();
+  }
+  if (dxl_comm_->DidOptimizedSyncReadAttempt()) {
+    optimized_sync_read_last_rx_time_ = optimized_sync_read_start_time;
+    optimized_sync_read_rx_time_valid_ = true;
+  }
+  if (read_result != DxlError::OK && read_result != DxlError::DXL_HARDWARE_ERROR) {
+    if (!is_read_in_error_) {
+      is_read_in_error_ = true;
+      read_error_duration_ = rclcpp::Duration(0, 0);
+    }
+    read_error_duration_ = read_error_duration_ + period;
 
+    const double read_error_duration_ms = read_error_duration_.seconds() * 1000;
+    const bool expired = !disable_runtime_error_timeout_ &&
+      read_error_duration_ms >= err_timeout_ms_;
+    if (no_transfer) {
+      if (expired) {
+        RCLCPP_ERROR(logger_, "[%s] No fresh Optimized response within %.1f ms",
+          info_.name.c_str(), read_error_duration_ms);
+      }
+    } else if (disable_runtime_error_timeout_) {
+      RCLCPP_ERROR_STREAM_THROTTLE(
+        logger_, clock_, 1000,
+        "[" << info_.name << "] Dynamixel Read Fail (Duration: " << read_error_duration_ms <<
+          "ms/runtime timeout disabled)");
+    } else {
       RCLCPP_ERROR_STREAM(
         logger_,
-        "Dynamixel Read Fail (Duration: " << read_error_duration_.seconds() * 1000 << "ms/" <<
-          err_timeout_ms_ << "ms)");
-
-      if (read_error_duration_.seconds() * 1000 >= err_timeout_ms_) {
-        return hardware_interface::return_type::ERROR;
-      }
-      return hardware_interface::return_type::OK;
+        "[" << info_.name << "] Dynamixel Read Fail (Duration: " << read_error_duration_ms <<
+          "ms/" << err_timeout_ms_ << "ms)");
     }
-    is_read_in_error_ = false;
-    read_error_duration_ = rclcpp::Duration(0, 0);
-  }
 
-  CalcTransmissionToJoint();
-
-  for (auto sensor : hdl_gpio_sensor_states_) {
-    ReadSensorData(sensor);
-  }
-
-  dxl_comm_->ReadItemBuf();
-
-  size_t index = 0;
-  if (dxl_state_pub_uni_ptr_) {
-    dxl_state_msg_.header.stamp = this->now();
-    dxl_state_msg_.comm_state = dxl_comm_err_;
-    for (auto it : hdl_trans_states_) {
-      dxl_state_msg_.id.at(index) = it.id;
-      dxl_state_msg_.dxl_hw_state.at(index) = dxl_hw_err_[it.id];
-      auto ts_it = dxl_torque_state_.find({it.comm_id, it.id});
-      bool ts = (ts_it != dxl_torque_state_.end()) ? ts_it->second : false;
-      dxl_state_msg_.torque_state.at(index) = ts;
-      index++;
-    }
-    dxl_state_pub_uni_ptr_->try_publish(dxl_state_msg_);
-  }
-
-  if (rclcpp::ok()) {
-    rclcpp::spin_some(this->get_node_base_interface());
-  }
-  return hardware_interface::return_type::OK;
-}
-hardware_interface::return_type DynamixelHardware::write(
-  [[maybe_unused]] const rclcpp::Time & time, const rclcpp::Duration & period)
-{
-  if (dxl_status_ == DXL_OK || dxl_status_ == HW_ERROR) {
-    dxl_comm_->WriteItemBuf();
-
-    ChangeDxlTorqueState();
-
-    CalcJointToTransmission();
-
-    dxl_comm_->WriteMultiDxlData();
-
-    is_write_in_error_ = false;
-    write_error_duration_ = rclcpp::Duration(0, 0);
-
-    return hardware_interface::return_type::OK;
-  } else {
-    write_error_duration_ = write_error_duration_ + period;
-
-    RCLCPP_ERROR_STREAM(
-      logger_,
-      "Dynamixel Write Fail (Duration: " << write_error_duration_.seconds() * 1000 << "ms/" <<
-        err_timeout_ms_ << "ms)");
-
-    if (write_error_duration_.seconds() * 1000 >= err_timeout_ms_) {
+    if (expired) {
       return hardware_interface::return_type::ERROR;
     }
     return hardware_interface::return_type::OK;
   }
+  is_read_in_error_ = false;
+  read_error_duration_ = rclcpp::Duration(0, 0);
+
+  CalcTransmissionToJoint();
+
+  for (const auto & binding : sensor_bindings_) {
+    *binding.output = *binding.input;
+  }
+
+  // Skip busy state handles without blocking the rest of the bus.
+  (void)publishExportedStates();
+
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type DynamixelHardware::write(
+  [[maybe_unused]] const rclcpp::Time & time, const rclcpp::Duration & period)
+{
+  if (recovery_required_) {return hardware_interface::return_type::OK;}
+  if (!readExportedCommands()) {
+    if (command_snapshot_deferred_) {
+      RCLCPP_ERROR(logger_, "[%s] Command handles busy for two consecutive writes",
+        info_.name.c_str());
+      return hardware_interface::return_type::ERROR;
+    }
+    // A skipped write leaves no fresh reply for the next read.
+    command_snapshot_deferred_ = true;
+    return hardware_interface::return_type::OK;
+  }
+  command_snapshot_deferred_ = false;
+  CalcJointToTransmission();
+
+  if (optimized_sync_read_rx_time_valid_) {
+    const double observed_period_usec = period.seconds() * 1000000.0;
+    const double rx_to_rx_usec = optimized_sync_read_nominal_period_valid_ ?
+      optimized_sync_read_nominal_period_usec_ : observed_period_usec;
+    if (rx_to_rx_usec > 0.0) {
+      dxl_comm_->SetOptimizedSyncReadCycleReference(
+        rx_to_rx_usec, optimized_sync_read_last_rx_time_);
+    }
+  }
+
+  const auto write_result = dxl_comm_->WriteMultiDxlData();
+  if (health_channel_) {
+    if (write_result == DxlError::OK && dxl_comm_->pendingTxNs()) {
+      using Estimate = diagnostics::HealthFrame::Estimate;
+      const auto source = dxl_comm_->transportConfigured() ? Estimate::Configured :
+        (dxl_comm_->transportLearned() ? Estimate::Learned : Estimate::Wire);
+      health_channel_->sentTiming(
+        dxl_comm_->pendingTxNs(),
+        {dxl_comm_->lastSentRdt(), dxl_comm_->transportEstimate(), source},
+        optimized_sync_read_nominal_period_valid_ ?
+        optimized_sync_read_nominal_period_usec_ : period.seconds() * 1e6);
+    }
+    const auto sdk = dxl_comm_->LastWriteSdkResult();
+    health_channel_->busProtocol(dxl_comm_->GetBusProtocol());
+    if (write_result == DxlError::OPTIMIZED_NO_TRANSFER) {
+      health_channel_->writeWithoutTransfer(diagnostics::steadyNowNs());
+    } else {
+      health_channel_->write({write_result, sdk.valid, sdk.result}, diagnostics::steadyNowNs());
+    }
+  }
+
+  return hardware_interface::return_type::OK;
 }
 
 DxlError DynamixelHardware::CheckError(DxlError dxl_comm_err)
 {
   DxlError error_state = DxlError::OK;
-  dxl_status_ = DXL_OK;
 
-  // check comm error
   if (dxl_comm_err != DxlError::OK) {
     RCLCPP_ERROR_STREAM_THROTTLE(
       logger_, clock_, 1000,
       "Communication Fail --> " << Dynamixel::DxlErrorToString(dxl_comm_err));
-    dxl_status_ = COMM_ERROR;
     return dxl_comm_err;
   }
 
-  // check hardware error
   for (size_t i = 0; i < num_of_transmissions_; i++) {
     for (size_t j = 0; j < hdl_trans_states_.at(i).interface_name_vec.size(); j++) {
       if (hdl_trans_states_.at(i).interface_name_vec.at(j) == "Hardware Error Status") {
-        dxl_hw_err_[hdl_trans_states_.at(i).id] =
+        const uint8_t hw_error_status =
           static_cast<uint8_t>(*hdl_trans_states_.at(i).value_ptr_vec.at(j));
-        uint8_t hw_error_status = static_cast<uint8_t>(dxl_hw_err_[hdl_trans_states_.at(i).id]);
         std::string error_string = "";
 
-        // Check each bit in the hardware error status
         for (int bit = 0; bit < 8; ++bit) {
           if (hw_error_status & (1 << bit)) {
             const HardwareErrorStatusBitInfo * bit_info = get_hardware_error_status_bit_info(bit);
@@ -738,14 +1412,12 @@ DxlError DynamixelHardware::CheckError(DxlError dxl_comm_err)
               static_cast<int>(hdl_trans_states_.at(i).id) << "] --> " <<
               "0x" << std::hex << static_cast<int>(hw_error_status) << std::dec <<
               " (" << static_cast<int>(hw_error_status) << "): " << error_string);
-          dxl_status_ = HW_ERROR;
           error_state = DxlError::DXL_HARDWARE_ERROR;
         }
       }
       if (hdl_trans_states_.at(i).interface_name_vec.at(j) == "Error Code") {
-        dxl_error_code_[hdl_trans_states_.at(i).id] =
+        const uint8_t error_code =
           static_cast<uint8_t>(*hdl_trans_states_.at(i).value_ptr_vec.at(j));
-        uint8_t error_code = static_cast<uint8_t>(dxl_error_code_[hdl_trans_states_.at(i).id]);
 
         if (error_code != 0x00) {
           const ErrorCodeInfo * error_info = get_error_code_info(error_code);
@@ -764,7 +1436,6 @@ DxlError DynamixelHardware::CheckError(DxlError dxl_comm_err)
                 "0x" << std::hex << static_cast<int>(error_code) << std::dec <<
                 " (Unknown Error Code)");
           }
-          dxl_status_ = HW_ERROR;
           error_state = DxlError::DXL_HARDWARE_ERROR;
         }
       }
@@ -780,44 +1451,6 @@ DxlError DynamixelHardware::CheckError(DxlError dxl_comm_err)
   }
 
   return error_state;
-}
-
-bool DynamixelHardware::CommReset()
-{
-  dxl_status_ = REBOOTING;
-  stop();
-  RCLCPP_INFO_STREAM(logger_, "Communication Reset Start");
-  dxl_comm_->RWDataReset();
-
-  auto start_time = this->now();
-  while ((this->now() - start_time) < rclcpp::Duration(3, 0)) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    RCLCPP_INFO_STREAM(logger_, "Reset Start");
-    bool result = true;
-    for (auto pr : dxl_comm_id_id_) {
-      if (dxl_comm_->Reboot(pr.first) != DxlError::OK) {
-        RCLCPP_ERROR_STREAM(logger_, "Cannot reboot dynamixel! :(");
-        result = false;
-        break;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    }
-    if (!result) {continue;}
-    // if (!InitControllerItems()) {continue;}
-    // if (!InitDxlItems()) {continue;}
-    if (!InitDxlReadItems()) {continue;}
-    if (!InitDxlWriteItems()) {continue;}
-
-    RCLCPP_INFO_STREAM(logger_, "RESET Success");
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-    start();
-    dxl_status_ = DXL_OK;
-    return true;
-  }
-  RCLCPP_ERROR_STREAM(logger_, "RESET Failure");
-  std::this_thread::sleep_for(std::chrono::seconds(1));
-  start();
-  return false;
 }
 
 bool DynamixelHardware::InitItem(const hardware_interface::ComponentInfo & gpio)
@@ -898,13 +1531,7 @@ bool DynamixelHardware::InitItem(const hardware_interface::ComponentInfo & gpio)
     }
   }
 
-  bool torque_enabled =
-    (gpio.parameters.find("type") != gpio.parameters.end() &&
-    (gpio.parameters.at("type") == "dxl" || gpio.parameters.at("type") == "virtual_dxl"));
-  if (gpio.parameters.find("Torque Enable") != gpio.parameters.end()) {
-    torque_enabled = std::stoi(gpio.parameters.at("Torque Enable")) != 0;
-  }
-  if (torque_enabled) {
+  if (torqueRequested(gpio)) {
     torque_enabled_comm_id_id_.emplace_back(comm_id, id);
   }
 
@@ -929,7 +1556,8 @@ bool DynamixelHardware::InitItem(const hardware_interface::ComponentInfo & gpio)
     const std::string & param_name = param.first;
     if (param_name == "ID" || param_name == "type" ||
       param_name == "Torque Enable" || param_name == "Operating Mode" ||
-      param_name == "model_num" || param_name == "comm_id" || param_name == "Reboot")
+      param_name == "model_num" || param_name == "comm_id" ||
+      param_name == "diagnostic_joint" || param_name == "Reboot")
     {
       continue;
     }
@@ -952,7 +1580,8 @@ bool DynamixelHardware::InitItem(const hardware_interface::ComponentInfo & gpio)
     const std::string & param_name = param.first;
     if (param_name == "ID" || param_name == "type" ||
       param_name == "Torque Enable" || param_name == "Operating Mode" ||
-      param_name == "model_num" || param_name == "comm_id" || param_name == "Reboot" ||
+      param_name == "model_num" || param_name == "comm_id" ||
+      param_name == "diagnostic_joint" || param_name == "Reboot" ||
       param_name == "[unit info]" ||
       param_name.find("Limit") != std::string::npos)
     {
@@ -973,12 +1602,11 @@ bool DynamixelHardware::InitItem(const hardware_interface::ComponentInfo & gpio)
   return true;
 }
 
-bool DynamixelHardware::InitDxlReadItems()
+bool DynamixelHardware::InitDxlReadItems(bool reuse_interfaces)
 {
   RCLCPP_INFO_STREAM(logger_, "$$$$$ Init Dxl Read Items");
-  is_set_hdl_ = false;
-
-  if (!is_set_hdl_) {
+  // Reconnection must preserve the addresses held by exported handles and diagnostics.
+  if (!reuse_interfaces) {
     hdl_trans_states_.clear();
     hdl_gpio_sensor_states_.clear();
     hdl_gpio_controller_states_.clear();
@@ -993,10 +1621,6 @@ bool DynamixelHardware::InitDxlReadItems()
         for (auto it : gpio.state_interfaces) {
           temp_read.interface_name_vec.push_back(it.name);
           temp_read.value_ptr_vec.push_back(std::make_shared<double>(0.0));
-
-          if (it.name == "Hardware Error Status") {
-            dxl_hw_err_[id] = 0x00;
-          }
         }
         hdl_trans_states_.push_back(temp_read);
       } else if (gpio.parameters.at("type") == "sensor") {
@@ -1034,10 +1658,6 @@ bool DynamixelHardware::InitDxlReadItems()
         for (auto it : gpio.state_interfaces) {
           temp_read.interface_name_vec.push_back(it.name);
           temp_read.value_ptr_vec.push_back(std::make_shared<double>(0.0));
-
-          if (it.name == "Hardware Error Status") {
-            dxl_hw_err_[id] = 0x00;
-          }
         }
         hdl_trans_states_.push_back(temp_read);
       } else if (gpio.parameters.at("type") == "virtual_sensor") {
@@ -1084,15 +1704,14 @@ bool DynamixelHardware::InitDxlReadItems()
   if (dxl_comm_->SetMultiDxlRead() != DxlError::OK) {
     return false;
   }
+  bindDiagnostics();
   return true;
 }
 
-bool DynamixelHardware::InitDxlWriteItems()
+bool DynamixelHardware::InitDxlWriteItems(bool reuse_interfaces)
 {
   RCLCPP_INFO_STREAM(logger_, "$$$$$ Init Dxl Write Items");
-  is_set_hdl_ = false;
-
-  if (!is_set_hdl_) {
+  if (!reuse_interfaces) {
     hdl_trans_commands_.clear();
     hdl_gpio_controller_commands_.clear();
     for (const hardware_interface::ComponentInfo & gpio : info_.gpios) {
@@ -1104,16 +1723,17 @@ bool DynamixelHardware::InitDxlWriteItems()
         temp_write.name = gpio.name;
 
         for (auto it : gpio.command_interfaces) {
-          // if (it.name != "Goal Position" &&
-          //   it.name != "Goal Velocity" &&
-          //   it.name != "Goal Current")
-          // {
-          //   continue;
-          // }
           temp_write.interface_name_vec.push_back(it.name);
           temp_write.value_ptr_vec.push_back(std::make_shared<double>(0.0));
         }
         hdl_trans_commands_.push_back(temp_write);
+      } else if (gpio.parameters.at("type") == "sensor" && dxl_comm_->SensorDummyByte()) {
+        HandlerVarType dummy;
+        dummy.id = dummy.comm_id = static_cast<uint8_t>(stoi(gpio.parameters.at("ID")));
+        dummy.name = gpio.name;
+        dummy.interface_name_vec.push_back(gpio.command_interfaces.front().name);
+        dummy.value_ptr_vec.push_back(dxl_comm_->SensorDummyByte());
+        hdl_gpio_controller_commands_.push_back(dummy);
       } else if (gpio.parameters.at("type") == "controller") {
         uint8_t id = static_cast<uint8_t>(stoi(gpio.parameters.at("ID")));
         HandlerVarType temp_controller;
@@ -1135,12 +1755,6 @@ bool DynamixelHardware::InitDxlWriteItems()
         temp_write.name = gpio.name;
 
         for (auto it : gpio.command_interfaces) {
-          // if (it.name != "Goal Position" &&
-          //   it.name != "Goal Velocity" &&
-          //   it.name != "Goal Current")
-          // {
-          //   continue;
-          // }
           temp_write.interface_name_vec.push_back(it.name);
           temp_write.value_ptr_vec.push_back(std::make_shared<double>(0.0));
         }
@@ -1159,7 +1773,28 @@ bool DynamixelHardware::InitDxlWriteItems()
     }
   }
 
-  for (auto it : hdl_gpio_controller_commands_) {
+  const auto selected = info_.hardware_parameters.find("on_change_byte_gpio");
+  bool found = false;
+  for (const auto & it : hdl_gpio_controller_commands_) {
+    if (dxl_comm_->SensorDummyByte() && it.value_ptr_vec.size() == 1 &&
+      it.value_ptr_vec.front() == dxl_comm_->SensorDummyByte())
+    {
+      continue;
+    }
+    if (selected != info_.hardware_parameters.end() && selected->second == it.name) {
+      if (!info_.joints.empty() || it.interface_name_vec.empty()) {return false;}
+      for (size_t i = 0; i < it.interface_name_vec.size(); ++i) {
+        if (dxl_comm_->AddByteOutput(it.id, it.interface_name_vec[i], it.value_ptr_vec[i]) !=
+          DxlError::OK)
+        {
+          RCLCPP_ERROR(logger_, "Invalid byte output %s/%s", it.name.c_str(),
+            it.interface_name_vec[i].c_str());
+          return false;
+        }
+      }
+      found = true;
+      continue;
+    }
     if (dxl_comm_->SetDxlWriteItems(
         it.comm_id, it.id, it.interface_name_vec,
         it.value_ptr_vec) != DxlError::OK)
@@ -1167,26 +1802,14 @@ bool DynamixelHardware::InitDxlWriteItems()
       return false;
     }
   }
-  if (dxl_comm_->SetMultiDxlWrite() != DxlError::OK) {
+  if (selected != info_.hardware_parameters.end() && !found) {
+    RCLCPP_ERROR(logger_, "Unknown on_change_byte_gpio: %s", selected->second.c_str());
     return false;
   }
-
-  return true;
-}
-
-void DynamixelHardware::ReadSensorData(const HandlerVarType & sensor)
-{
-  for (auto item : sensor.interface_name_vec) {
-    for (size_t i = 0; i < hdl_sensor_states_.size(); i++) {
-      for (size_t j = 0; j < hdl_sensor_states_.at(i).interface_name_vec.size(); j++) {
-        if (hdl_sensor_states_.at(i).name == sensor.name &&
-          hdl_sensor_states_.at(i).interface_name_vec.at(j) == item)
-        {
-          *hdl_sensor_states_.at(i).value_ptr_vec.at(j) = *sensor.value_ptr_vec.at(j);
-        }
-      }
-    }
-  }
+  dxl_comm_->ResetByteOutputs();
+  const auto result = dxl_comm_->SetMultiDxlWrite();
+  if (health_channel_) {health_channel_->busProtocol(dxl_comm_->GetBusProtocol());}
+  return result == DxlError::OK;
 }
 
 bool DynamixelHardware::SetMatrix()
@@ -1194,7 +1817,6 @@ bool DynamixelHardware::SetMatrix()
   std::string str;
   std::vector<double> d_vec;
 
-  // resize storage (number_of_transmissions x number_of_joint)
   transmission_to_joint_matrix_.assign(
     num_of_joints_, std::vector<double>(num_of_transmissions_, 0.0));
 
@@ -1287,7 +1909,6 @@ bool DynamixelHardware::SetMatrix()
     }
   }
 
-
   fprintf(stderr, "joint_to_transmission_matrix_ \n");
   for (size_t i = 0; i < num_of_transmissions_; i++) {
     for (size_t j = 0; j < num_of_joints_; j++) {
@@ -1299,98 +1920,14 @@ bool DynamixelHardware::SetMatrix()
   return true;
 }
 
-void DynamixelHardware::MapInterfaces(
-  size_t outer_size,
-  size_t inner_size,
-  std::vector<HandlerVarType> & outer_handlers,
-  std::vector<HandlerVarType> & inner_handlers,
-  const std::vector<std::vector<double>> & matrix,
-  const std::unordered_map<std::string, std::vector<std::string>> & iface_map,
-  const std::string & conversion_iface,
-  const std::string & conversion_name,
-  std::function<double(double)> conversion)
-{
-  for (size_t i = 0; i < outer_size; ++i) {
-    for (size_t k = 0; k < outer_handlers.at(i).interface_name_vec.size(); ++k) {
-      double value = 0.0;
-      const std::string & outer_iface = outer_handlers.at(i).interface_name_vec.at(k);
-      auto map_it = iface_map.find(outer_iface);
-      if (map_it == iface_map.end()) {
-        std::ostringstream oss;
-        oss << "No mapping found for '" << outer_handlers.at(i).name
-            << "', interface '" << outer_iface
-            << "'. Skipping. Available mapping keys: [";
-        size_t key_count = 0;
-        for (const auto & pair : iface_map) {
-          oss << pair.first;
-          if (++key_count < iface_map.size()) {oss << ", ";}
-        }
-        oss << "]";
-        RCLCPP_DEBUG_STREAM(logger_, oss.str());
-        continue;
-      }
-      const std::vector<std::string> & mapped_ifaces = map_it->second;
-      for (size_t j = 0; j < inner_size; ++j) {
-        for (const auto & mapped_iface : mapped_ifaces) {
-          auto it = std::find(
-            inner_handlers.at(j).interface_name_vec.begin(),
-            inner_handlers.at(j).interface_name_vec.end(),
-            mapped_iface);
-          if (it != inner_handlers.at(j).interface_name_vec.end()) {
-            size_t idx = std::distance(inner_handlers.at(j).interface_name_vec.begin(), it);
-            value += matrix[i][j] * (*inner_handlers.at(j).value_ptr_vec.at(idx));
-            break;
-          }
-        }
-      }
-      if (!conversion_iface.empty() && !conversion_name.empty() &&
-        outer_iface == conversion_iface &&
-        outer_handlers.at(i).name == conversion_name &&
-        conversion)
-      {
-        value = conversion(value);
-      }
-      *outer_handlers.at(i).value_ptr_vec.at(k) = value;
-    }
-  }
-}
-
 void DynamixelHardware::CalcTransmissionToJoint()
 {
-  std::function<double(double)> conv = use_revolute_to_prismatic_ ?
-    std::function<double(double)>(
-    std::bind(&DynamixelHardware::revoluteToPrismatic, this, std::placeholders::_1)) :
-    std::function<double(double)>();
-  this->MapInterfaces(
-    num_of_joints_,
-    num_of_transmissions_,
-    hdl_joint_states_,
-    hdl_trans_states_,
-    transmission_to_joint_matrix_,
-    dynamixel_hardware_interface::ros2_to_dxl_state_map,
-    hardware_interface::HW_IF_POSITION,
-    conversion_joint_name_,
-    conv
-  );
+  state_mapping_.apply([this](double value) {return revoluteToPrismatic(value);});
 }
 
 void DynamixelHardware::CalcJointToTransmission()
 {
-  std::function<double(double)> conv = use_revolute_to_prismatic_ ?
-    std::function<double(double)>(
-    std::bind(&DynamixelHardware::prismaticToRevolute, this, std::placeholders::_1)) :
-    std::function<double(double)>();
-  this->MapInterfaces(
-    num_of_transmissions_,
-    num_of_joints_,
-    hdl_trans_commands_,
-    hdl_joint_commands_,
-    joint_to_transmission_matrix_,
-    dynamixel_hardware_interface::dxl_to_ros2_cmd_map,
-    "Goal Position",
-    conversion_dxl_name_,
-    conv
-  );
+  command_mapping_.apply([this](double value) {return prismaticToRevolute(value);});
 }
 
 void DynamixelHardware::SyncJointCommandWithStates()
@@ -1399,7 +1936,6 @@ void DynamixelHardware::SyncJointCommandWithStates()
     for (auto & it_commands : hdl_joint_commands_) {
       if (it_states.name == it_commands.name) {
         std::string pos_cmd_name = hardware_interface::HW_IF_POSITION;
-        // Find index in command interfaces
         auto cmd_it = std::find(
           it_commands.interface_name_vec.begin(),
           it_commands.interface_name_vec.end(),
@@ -1412,7 +1948,6 @@ void DynamixelHardware::SyncJointCommandWithStates()
           continue;
         }
         size_t cmd_idx = std::distance(it_commands.interface_name_vec.begin(), cmd_it);
-        // Find index in state interfaces
         auto state_it = std::find(
           it_states.interface_name_vec.begin(),
           it_states.interface_name_vec.end(),
@@ -1425,7 +1960,6 @@ void DynamixelHardware::SyncJointCommandWithStates()
           continue;
         }
         size_t state_idx = std::distance(it_states.interface_name_vec.begin(), state_it);
-        // Sync the value
         *it_commands.value_ptr_vec.at(cmd_idx) = *it_states.value_ptr_vec.at(state_idx);
         RCLCPP_INFO_STREAM(
           logger_, "Sync joint state to command (joint: " << it_states.name << ", " <<
@@ -1436,144 +1970,6 @@ void DynamixelHardware::SyncJointCommandWithStates()
       }
     }
   }
-}
-
-void DynamixelHardware::ChangeDxlTorqueState()
-{
-  if (torque_enabled_comm_id_id_.size() == 0) {
-    return;
-  }
-
-  if (dxl_torque_status_ == REQUESTED_TO_ENABLE) {
-    RCLCPP_WARN_STREAM(logger_, "Requested to enable torque, Enabling torque for all Dynamixels");
-    dxl_comm_->DynamixelEnable(torque_enabled_comm_id_id_);
-    SyncJointCommandWithStates();
-  } else if (dxl_torque_status_ == REQUESTED_TO_DISABLE) {
-    RCLCPP_WARN_STREAM(logger_, "Requested to disable torque, Disabling torque for all Dynamixels");
-    dxl_comm_->DynamixelDisable(torque_enabled_comm_id_id_);
-    SyncJointCommandWithStates();
-  }
-
-  // Aggregate across all devices; if any OFF, report DISABLED
-  auto torque_state_map = dxl_comm_->GetDxlTorqueState();
-  for (const auto & single_torque_state : torque_state_map) {
-    if (single_torque_state.second == TORQUE_OFF) {
-      dxl_torque_status_ = TORQUE_DISABLED;
-      return;
-    }
-  }
-  dxl_torque_status_ = TORQUE_ENABLED;
-}
-
-void DynamixelHardware::get_dxl_data_srv_callback(
-  const std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Request> request,
-  std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Response> response)
-{
-  uint8_t id = static_cast<uint8_t>(request->id);
-  std::string name = request->item_name;
-
-  if (dxl_comm_->InsertReadItemBuf(id, name) != DxlError::OK) {
-    RCLCPP_ERROR_STREAM(logger_, "get_dxl_data_srv_callback InsertReadItemBuf");
-
-    response->result = false;
-    return;
-  }
-  double timeout_sec = request->timeout_sec;
-  if (timeout_sec == 0.0) {
-    timeout_sec = 1.0;
-  }
-  rclcpp::Time t_start = rclcpp::Clock().now();
-  while (dxl_comm_->CheckReadItemBuf(id, name) == false) {
-    if ((rclcpp::Clock().now() - t_start).seconds() > timeout_sec) {
-      RCLCPP_ERROR_STREAM(
-        logger_,
-        "get_dxl_data_srv_callback Timeout : " << (rclcpp::Clock().now() - t_start).seconds() );
-      response->result = false;
-      return;
-    }
-  }
-
-  response->item_data = dxl_comm_->GetReadItemDataBuf(id, name);
-  response->result = true;
-}
-
-void DynamixelHardware::set_dxl_data_srv_callback(
-  const std::shared_ptr<dynamixel_interfaces::srv::SetDataToDxl::Request> request,
-  std::shared_ptr<dynamixel_interfaces::srv::SetDataToDxl::Response> response)
-{
-  uint8_t dxl_id = static_cast<uint8_t>(request->id);
-  uint32_t dxl_data = static_cast<uint32_t>(request->item_data);
-  if (dxl_comm_->InsertWriteItemBuf(dxl_id, request->item_name, dxl_data) == DxlError::OK) {
-    response->result = true;
-  } else {
-    response->result = false;
-  }
-}
-
-void DynamixelHardware::reboot_dxl_srv_callback(
-  [[maybe_unused]] const std::shared_ptr<dynamixel_interfaces::srv::RebootDxl::Request> request,
-  std::shared_ptr<dynamixel_interfaces::srv::RebootDxl::Response> response)
-{
-  if (CommReset()) {
-    response->result = true;
-    RCLCPP_INFO_STREAM(logger_, "[reboot_dxl_srv_callback] SUCCESS");
-  } else {
-    response->result = false;
-    RCLCPP_INFO_STREAM(logger_, "[reboot_dxl_srv_callback] FAIL");
-  }
-}
-
-void DynamixelHardware::set_dxl_torque_srv_callback(
-  const std::shared_ptr<std_srvs::srv::SetBool::Request> request,
-  std::shared_ptr<std_srvs::srv::SetBool::Response> response)
-{
-  if (request->data) {
-    if (dxl_torque_status_ == TORQUE_ENABLED) {
-      response->success = true;
-      response->message = "Already enabled.";
-      RCLCPP_INFO_STREAM(logger_, "Requested to enable torque, but already enabled.");
-      return;
-    } else {
-      dxl_torque_status_ = REQUESTED_TO_ENABLE;
-    }
-  } else {
-    if (dxl_torque_status_ == TORQUE_DISABLED) {
-      response->success = true;
-      response->message = "Already disabled.";
-      RCLCPP_INFO_STREAM(logger_, "Requested to disable torque, but already disabled.");
-      return;
-    } else {
-      dxl_torque_status_ = REQUESTED_TO_DISABLE;
-    }
-  }
-  response->success = true;
-  response->message = "Success to write request.";
-
-  // auto start = std::chrono::steady_clock::now();
-  // while (std::chrono::steady_clock::now() - start < std::chrono::seconds(1)) {
-  //   if (dxl_torque_status_ == TORQUE_ENABLED) {
-  //     if (request->data) {
-  //       response->success = true;
-  //       response->message = "Success to enable.";
-  //     } else {
-  //       response->success = false;
-  //       response->message = "Fail to enable.";
-  //     }
-  //     return;
-  //   } else if (dxl_torque_status_ == TORQUE_DISABLED) {
-  //     if (!request->data) {
-  //       response->success = true;
-  //       response->message = "Success to disable.";
-  //     } else {
-  //       response->success = false;
-  //       response->message = "Fail to disable.";
-  //     }
-  //     return;
-  //   }
-  //   // std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  // }
-  // response->success = false;
-  // response->message = "Fail to write requeset. main thread is not running.";
 }
 
 void DynamixelHardware::initRevoluteToPrismaticParam()
@@ -1618,82 +2014,6 @@ double DynamixelHardware::revoluteToPrismatic(double revolute_value)
 double DynamixelHardware::prismaticToRevolute(double prismatic_value)
 {
   return (prismatic_value - conversion_intercept_) / conversion_slope_;
-}
-
-std::string DynamixelHardware::getErrorSummary(uint8_t id) const
-{
-  std::ostringstream summary;
-  summary << "Dynamixel ID " << static_cast<int>(id) << " Error Summary:\n";
-
-  // Check hardware error status
-  auto hw_err_it = dxl_hw_err_.find(id);
-  if (hw_err_it != dxl_hw_err_.end() && hw_err_it->second != 0) {
-    uint8_t hw_error_status = static_cast<uint8_t>(hw_err_it->second);
-    summary << "  Hardware Error Status: 0x" << std::hex << static_cast<int>(hw_error_status)
-            << std::dec << " (" << static_cast<int>(hw_error_status) << ")\n";
-
-    for (int bit = 0; bit < 8; ++bit) {
-      if (hw_error_status & (1 << bit)) {
-        const HardwareErrorStatusBitInfo * bit_info = get_hardware_error_status_bit_info(bit);
-        if (bit_info) {
-          summary << "    Bit " << bit << ": " << bit_info->label
-                  << " - " << bit_info->description << "\n";
-        } else {
-          summary << "    Bit " << bit << ": Unknown Error\n";
-        }
-      }
-    }
-  }
-
-  // Check error code
-  auto error_code_it = dxl_error_code_.find(id);
-  if (error_code_it != dxl_error_code_.end() && error_code_it->second != 0x00) {
-    uint8_t error_code = static_cast<uint8_t>(error_code_it->second);
-    summary << "  Error Code: 0x" << std::hex << static_cast<int>(error_code)
-            << std::dec << " (" << static_cast<int>(error_code) << ")\n";
-
-    const ErrorCodeInfo * error_info = get_error_code_info(error_code);
-    if (error_info) {
-      summary << "    " << error_info->label << " - " << error_info->description << "\n";
-    } else {
-      summary << "    Unknown Error Code\n";
-    }
-  }
-
-  // Check if no errors
-  if ((hw_err_it == dxl_hw_err_.end() || hw_err_it->second == 0) &&
-    (error_code_it == dxl_error_code_.end() || error_code_it->second == 0x00))
-  {
-    summary << "  No errors detected\n";
-  }
-
-  return summary.str();
-}
-
-std::string DynamixelHardware::getAllErrorSummaries() const
-{
-  std::ostringstream all_summaries;
-  all_summaries << "=== All Dynamixel Error Summaries ===\n";
-
-  // Get all unique IDs from both error maps
-  std::set<uint8_t> all_ids;
-  for (const auto & pair : dxl_hw_err_) {
-    all_ids.insert(pair.first);
-  }
-  for (const auto & pair : dxl_error_code_) {
-    all_ids.insert(pair.first);
-  }
-
-  if (all_ids.empty()) {
-    all_summaries << "No Dynamixel IDs found in error maps.\n";
-  } else {
-    for (uint8_t id : all_ids) {
-      all_summaries << getErrorSummary(id) << "\n";
-    }
-  }
-
-  all_summaries << "=====================================\n";
-  return all_summaries.str();
 }
 
 }  // namespace dynamixel_hardware_interface
