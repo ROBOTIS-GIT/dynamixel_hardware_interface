@@ -1,0 +1,513 @@
+[unit info]
+Data Name	value	unit	Sign Type	Offset
+Model Number	1	1	unsigned	0.0
+Model Information	1	1	unsigned	0.0
+Firmware Version	1	1	unsigned	0.0
+ID	1	1	unsigned	0.0
+Baud Rate (Bus)	1	1	unsigned	0.0
+Return Delay Time	2.0	usec	unsigned	0.0
+Status Return Level	1	1	unsigned	0.0
+Hardware Error Status	1	1	unsigned	0.0
+Uptime	1	ms	unsigned	0.0
+DXL RX Packet Count	1	1	unsigned	0.0
+DXL TX Packet Count	1	1	unsigned	0.0
+DXL RX Error Count	1	1	unsigned	0.0
+UART RX Error Count	1	1	unsigned	0.0
+UART TX Error Count	1	1	unsigned	0.0
+UART RX Overflow Count	1	1	unsigned	0.0
+LED Mode	1	1	unsigned	0.0
+User LED Brightness	1	1	unsigned	0.0
+User LED Red	1	1	unsigned	0.0
+User LED Green	1	1	unsigned	0.0
+User LED Blue	1	1	unsigned	0.0
+Status LED Policy	1	1	unsigned	0.0
+NeoPixel Count	1	1	unsigned	0.0
+App Status	1	1	unsigned	0.0
+System Status State	1	1	unsigned	0.0
+Passthrough Target	1	1	unsigned	0.0
+Passthrough State	1	1	unsigned	0.0
+Passthrough Command	1	1	unsigned	0.0
+Passthrough Baud	1	bps	unsigned	0.0
+Passthrough Idle Timeout	1	ms	unsigned	0.0
+Passthrough Max Duration	1	ms	unsigned	0.0
+RC Channel 1	1	us	unsigned	0.0
+RC Channel 2	1	us	unsigned	0.0
+RC Channel 3	1	us	unsigned	0.0
+RC Channel 4	1	us	unsigned	0.0
+RC Channel 5	1	us	unsigned	0.0
+RC Channel 6	1	us	unsigned	0.0
+RC Channel 7	1	us	unsigned	0.0
+RC Channel 8	1	us	unsigned	0.0
+RC Channel 9	1	us	unsigned	0.0
+RC Channel 10	1	us	unsigned	0.0
+RC Channel 11	1	us	unsigned	0.0
+RC Channel 12	1	us	unsigned	0.0
+RC Channel 13	1	us	unsigned	0.0
+RC Channel 14	1	us	unsigned	0.0
+RC Channel 15	1	us	unsigned	0.0
+RC Channel 16	1	us	unsigned	0.0
+CRSF Frame Count	1	1	unsigned	0.0
+CRSF CRC Fail Count	1	1	unsigned	0.0
+CRSF Last Frame Age	1	ms	unsigned	0.0
+CRSF Failsafe	1	1	unsigned	0.0
+CRSF RSSI 1	1	1	unsigned	0.0
+CRSF RSSI 2	1	1	unsigned	0.0
+CRSF Link Quality	1	%	unsigned	0.0
+CRSF SNR	1	dB	signed	0.0
+CRSF Antenna	1	1	unsigned	0.0
+CRSF RF Mode	1	1	unsigned	0.0
+CRSF TX Power	1	1	unsigned	0.0
+CRSF Downlink RSSI	1	1	unsigned	0.0
+CRSF Downlink LQ	1	%	unsigned	0.0
+CRSF RX Byte Count	1	1	unsigned	0.0
+CRSF UART Error Count	1	1	unsigned	0.0
+CRSF Telemetry Enable	1	1	unsigned	0.0
+CRSF Telemetry Rate	1	Hz	unsigned	0.0
+CRSF Telemetry Flags	1	1	unsigned	0.0
+CRSF Battery Voltage	1	mV	unsigned	0.0
+CRSF Battery Current	1	mA	unsigned	0.0
+CRSF Battery Capacity	1	mAh	unsigned	0.0
+CRSF Battery Remaining	1	%	unsigned	0.0
+System Status Flags	1	1	unsigned	0.0
+Master Last Packet Age	1	ms	unsigned	0.0
+Master Timeout	1	ms	unsigned	0.0
+BMS Enable	1	1	unsigned	0.0
+BMS State	1	1	unsigned	0.0
+BMS Address	1	1	unsigned	0.0
+BMS MODBUS Start Register	1	1	unsigned	0.0
+BMS MODBUS Register Count	1	1	unsigned	0.0
+BMS CRC Wire Order	1	1	unsigned	0.0
+BMS CRSF Mirror Enable	1	1	unsigned	0.0
+BMS MODBUS Exception	1	1	unsigned	0.0
+BMS Baud Rate	1	bps	unsigned	0.0
+BMS Poll Period	1	ms	unsigned	0.0
+BMS Last Packet Age	1	ms	unsigned	0.0
+BMS Valid Mask	1	1	unsigned	0.0
+BMS Status Flags	1	1	unsigned	0.0
+BMS Service Error Flags	1	1	unsigned	0.0
+BMS RX Byte Count	1	1	unsigned	0.0
+BMS TX Byte Count	1	1	unsigned	0.0
+BMS RX Frame Count	1	1	unsigned	0.0
+BMS CRC Error Count	1	1	unsigned	0.0
+BMS Timeout Count	1	1	unsigned	0.0
+BMS Voltage	1	mV	unsigned	0.0
+BMS Current	1	mA	signed	0.0
+BMS SOC	1	%	unsigned	0.0
+BMS SOH	1	%	unsigned	0.0
+BMS Temperature	0.1	C	signed	0.0
+BMS Time To Full	1	min	unsigned	0.0
+BMS Time To Empty	1	min	unsigned	0.0
+BMS Hardware Version Raw	1	1	unsigned	0.0
+BMS Firmware Version Raw	1	1	unsigned	0.0
+BMS Raw Status	1	1	unsigned	0.0
+Realtime Tick	1	ms	unsigned	0.0
+E-stop Active	1	1	unsigned	0.0
+FET PWM Duty	1	counts	unsigned	0.0
+FET PWM Started	1	1	unsigned	0.0
+E-stop Pin Level	1	1	unsigned	0.0
+FET Soft Start Enable	1	1	unsigned	0.0
+FET Soft Start Ramp Time	1	ms	unsigned	0.0
+Passthrough Host Overflow Count	1	1	unsigned	0.0
+Passthrough Remote Overflow Count	1	1	unsigned	0.0
+DXL TX Mode	1	1	unsigned	0.0
+DXL Profile Ticks Per us	1	1	unsigned	0.0
+DXL Profile Last RX Idle Ticks	1	1	unsigned	0.0
+DXL Profile Last RX Idle Pending	1	1	unsigned	0.0
+DXL Profile TX Start Ticks	1	1	unsigned	0.0
+DXL Profile TX DMA Enable Ticks	1	1	unsigned	0.0
+DXL Profile TX Complete Ticks	1	1	unsigned	0.0
+DXL Profile TX Length	1	bytes	unsigned	0.0
+DXL Profile TX Start Idle Delta Ticks	1	1	unsigned	0.0
+DXL Profile TX DMA Enable Idle Delta Ticks	1	1	unsigned	0.0
+DXL Profile TX DMA Setup Ticks	1	1	unsigned	0.0
+DXL Profile TX DMA Transfer Ticks	1	1	unsigned	0.0
+DXL Profile DMA Enable Idle Delta Count	1	1	unsigned	0.0
+DXL Profile DMA Enable Idle Delta Min Ticks	1	1	unsigned	0.0
+DXL Profile DMA Enable Idle Delta Max Ticks	1	1	unsigned	0.0
+UART RX Overflow Dropped Bytes	1	1	unsigned	0.0
+UART RX Overflow Last Available	1	bytes	unsigned	0.0
+UART RX Overflow Last Dropped	1	bytes	unsigned	0.0
+UART RX Overflow Last Head	1	1	unsigned	0.0
+UART RX Overflow Last Tail	1	1	unsigned	0.0
+BMS Stale Timeout	1	ms	unsigned	0.0
+BMS Raw Fault	1	1	unsigned	0.0
+BMS FET State	1	1	unsigned	0.0
+BMS Operating State	1	1	unsigned	0.0
+BMS Fault Code	1	1	unsigned	0.0
+BMS Fault Active	1	1	unsigned	0.0
+BMS Communication OK	1	1	unsigned	0.0
+BMS Data Stale	1	1	unsigned	0.0
+BMS Last Communication Error	1	1	unsigned	0.0
+BMS Last Valid Update Uptime	1	ms	unsigned	0.0
+BMS Protocol Error Count	1	1	unsigned	0.0
+BMS UART Error Count	1	1	unsigned	0.0
+BMS RX Overflow Count	1	1	unsigned	0.0
+BMS Unknown Fault Count	1	1	unsigned	0.0
+BMS Status Mismatch Count	1	1	unsigned	0.0
+BMS MODBUS Exception Count	1	1	unsigned	0.0
+CRSF TX Byte Count	1	1	unsigned	0.0
+CRSF TX Drop Count	1	1	unsigned	0.0
+CRSF RX Overflow Count	1	1	unsigned	0.0
+Indirect Address Write	1	1	unsigned	0.0
+Indirect Address Read	1	1	unsigned	0.0
+Indirect Data Write	1	1	unsigned	0.0
+Indirect Data Read	1	1	unsigned	0.0
+Fault Log Format Version	1	1	unsigned	0.0
+Fault Log State	1	1	unsigned	0.0
+Fault Log Record Count	1	1	unsigned	0.0
+Fault Log Record Capacity	1	1	unsigned	0.0
+Fault Log Queue Depth	1	1	unsigned	0.0
+Fault Log Queue Capacity	1	1	unsigned	0.0
+Fault Log Oldest Sequence	1	1	unsigned	0.0
+Fault Log Newest Sequence	1	1	unsigned	0.0
+Fault Log Boot ID	1	1	unsigned	0.0
+Fault Log Dropped Count	1	1	unsigned	0.0
+Fault Log Corruption Count	1	1	unsigned	0.0
+Fault Log Flash Error Count	1	1	unsigned	0.0
+Fault Log Deferred Erase Count	1	1	unsigned	0.0
+Fault Log Query Sequence	1	1	unsigned	0.0
+Fault Log Query Status	1	1	unsigned	0.0
+Fault Log Last Error	1	1	unsigned	0.0
+Fault Log Selected Record	1	1	unsigned	0.0
+Fault Log Clear Command	1	1	unsigned	0.0
+Remote Interface Version	1	1	unsigned	0.0
+Remote Capabilities	1	1	unsigned	0.0
+Remote Stop Sources	1	1	unsigned	0.0
+Remote 1 CRSF Flags	1	1	unsigned	0.0
+Remote 1 CRSF Last Frame Age	1	ms	unsigned	0.0
+Remote 1 CRSF Frame Count	1	1	unsigned	0.0
+Remote 1 CRSF CRC Fail Count	1	1	unsigned	0.0
+Remote 1 CRSF RX Byte Count	1	1	unsigned	0.0
+Remote 1 CRSF UART Error Count	1	1	unsigned	0.0
+Remote 1 CRSF RX Overflow Count	1	1	unsigned	0.0
+Remote 1 CRSF Link Statistics Age	1	ms	unsigned	0.0
+Remote 1 CRSF RSSI 1	1	1	unsigned	0.0
+Remote 1 CRSF RSSI 2	1	1	unsigned	0.0
+Remote 1 CRSF Link Quality	1	1	unsigned	0.0
+Remote 1 CRSF SNR Raw	1	1	unsigned	0.0
+Remote 1 CRSF Antenna	1	1	unsigned	0.0
+Remote 1 CRSF RF Mode	1	1	unsigned	0.0
+Remote 1 CRSF TX Power	1	1	unsigned	0.0
+Remote 1 CRSF Downlink RSSI	1	1	unsigned	0.0
+Remote 1 CRSF Downlink LQ	1	1	unsigned	0.0
+Remote 1 CRSF Downlink SNR Raw	1	1	unsigned	0.0
+Remote 1 RC Channel 1	1	1	unsigned	0.0
+Remote 1 RC Channel 2	1	1	unsigned	0.0
+Remote 1 RC Channel 3	1	1	unsigned	0.0
+Remote 1 RC Channel 4	1	1	unsigned	0.0
+Remote 1 RC Channel 5	1	1	unsigned	0.0
+Remote 1 RC Channel 6	1	1	unsigned	0.0
+Remote 1 RC Channel 7	1	1	unsigned	0.0
+Remote 1 RC Channel 8	1	1	unsigned	0.0
+Remote 1 RC Channel 9	1	1	unsigned	0.0
+Remote 1 RC Channel 10	1	1	unsigned	0.0
+Remote 1 RC Channel 11	1	1	unsigned	0.0
+Remote 1 RC Channel 12	1	1	unsigned	0.0
+Remote 1 RC Channel 13	1	1	unsigned	0.0
+Remote 1 RC Channel 14	1	1	unsigned	0.0
+Remote 1 RC Channel 15	1	1	unsigned	0.0
+Remote 1 RC Channel 16	1	1	unsigned	0.0
+Remote 1 CRSF TX Byte Count	1	1	unsigned	0.0
+Remote 1 CRSF TX Drop Count	1	1	unsigned	0.0
+Remote 1 CRSF Connection Generation	1	1	unsigned	0.0
+Remote 2 CRSF Flags	1	1	unsigned	0.0
+Remote 2 CRSF Last Frame Age	1	ms	unsigned	0.0
+Remote 2 CRSF Frame Count	1	1	unsigned	0.0
+Remote 2 CRSF CRC Fail Count	1	1	unsigned	0.0
+Remote 2 CRSF RX Byte Count	1	1	unsigned	0.0
+Remote 2 CRSF UART Error Count	1	1	unsigned	0.0
+Remote 2 CRSF RX Overflow Count	1	1	unsigned	0.0
+Remote 2 CRSF Link Statistics Age	1	ms	unsigned	0.0
+Remote 2 CRSF RSSI 1	1	1	unsigned	0.0
+Remote 2 CRSF RSSI 2	1	1	unsigned	0.0
+Remote 2 CRSF Link Quality	1	1	unsigned	0.0
+Remote 2 CRSF SNR Raw	1	1	unsigned	0.0
+Remote 2 CRSF Antenna	1	1	unsigned	0.0
+Remote 2 CRSF RF Mode	1	1	unsigned	0.0
+Remote 2 CRSF TX Power	1	1	unsigned	0.0
+Remote 2 CRSF Downlink RSSI	1	1	unsigned	0.0
+Remote 2 CRSF Downlink LQ	1	1	unsigned	0.0
+Remote 2 CRSF Downlink SNR Raw	1	1	unsigned	0.0
+Remote 2 RC Channel 1	1	1	unsigned	0.0
+Remote 2 RC Channel 2	1	1	unsigned	0.0
+Remote 2 RC Channel 3	1	1	unsigned	0.0
+Remote 2 RC Channel 4	1	1	unsigned	0.0
+Remote 2 RC Channel 5	1	1	unsigned	0.0
+Remote 2 RC Channel 6	1	1	unsigned	0.0
+Remote 2 RC Channel 7	1	1	unsigned	0.0
+Remote 2 RC Channel 8	1	1	unsigned	0.0
+Remote 2 RC Channel 9	1	1	unsigned	0.0
+Remote 2 RC Channel 10	1	1	unsigned	0.0
+Remote 2 RC Channel 11	1	1	unsigned	0.0
+Remote 2 RC Channel 12	1	1	unsigned	0.0
+Remote 2 RC Channel 13	1	1	unsigned	0.0
+Remote 2 RC Channel 14	1	1	unsigned	0.0
+Remote 2 RC Channel 15	1	1	unsigned	0.0
+Remote 2 RC Channel 16	1	1	unsigned	0.0
+Remote 2 CRSF TX Byte Count	1	1	unsigned	0.0
+Remote 2 CRSF TX Drop Count	1	1	unsigned	0.0
+Remote 2 CRSF Connection Generation	1	1	unsigned	0.0
+Remote 2 Enable	1	1	unsigned	0.0
+Remote 2 Applied Enable	1	1	unsigned	0.0
+Remote 2 Driver State	1	1	unsigned	0.0
+Remote 2 Save State	1	1	unsigned	0.0
+Remote 2 Saved Enable	1	1	unsigned	0.0
+Remote 2 Reboot Required	1	1	unsigned	0.0
+Remote Reserved	1	1	unsigned	0.0
+
+[control table]
+Address	Size	Data Name
+0	2	Model Number
+2	4	Model Information
+6	1	Firmware Version
+7	1	ID
+8	1	Baud Rate (Bus)
+9	1	Return Delay Time
+68	1	Status Return Level
+70	1	Hardware Error Status
+72	4	Uptime
+76	4	DXL RX Packet Count
+80	4	DXL TX Packet Count
+84	4	DXL RX Error Count
+88	4	UART RX Error Count
+92	4	UART TX Error Count
+96	4	UART RX Overflow Count
+100	1	LED Mode
+101	1	User LED Brightness
+102	1	User LED Red
+103	1	User LED Green
+104	1	User LED Blue
+105	1	Status LED Policy
+106	1	NeoPixel Count
+108	1	App Status
+109	1	System Status State
+112	1	Passthrough Target
+113	1	Passthrough State
+114	1	Passthrough Command
+116	4	Passthrough Baud
+120	4	Passthrough Idle Timeout
+124	4	Passthrough Max Duration
+128	2	RC Channel 1
+130	2	RC Channel 2
+132	2	RC Channel 3
+134	2	RC Channel 4
+136	2	RC Channel 5
+138	2	RC Channel 6
+140	2	RC Channel 7
+142	2	RC Channel 8
+144	2	RC Channel 9
+146	2	RC Channel 10
+148	2	RC Channel 11
+150	2	RC Channel 12
+152	2	RC Channel 13
+154	2	RC Channel 14
+156	2	RC Channel 15
+158	2	RC Channel 16
+160	4	CRSF Frame Count
+164	4	CRSF CRC Fail Count
+168	2	CRSF Last Frame Age
+170	1	CRSF Failsafe
+172	1	CRSF RSSI 1
+173	1	CRSF RSSI 2
+174	1	CRSF Link Quality
+175	1	CRSF SNR
+176	1	CRSF Antenna
+177	1	CRSF RF Mode
+178	1	CRSF TX Power
+179	1	CRSF Downlink RSSI
+180	1	CRSF Downlink LQ
+184	4	CRSF RX Byte Count
+188	4	CRSF UART Error Count
+192	1	CRSF Telemetry Enable
+193	1	CRSF Telemetry Rate
+194	1	CRSF Telemetry Flags
+196	2	CRSF Battery Voltage
+198	2	CRSF Battery Current
+200	4	CRSF Battery Capacity
+204	1	CRSF Battery Remaining
+224	2	System Status Flags
+226	2	Master Last Packet Age
+228	2	Master Timeout
+232	1	BMS Enable
+233	1	BMS State
+234	1	BMS Address
+235	1	BMS MODBUS Start Register
+236	1	BMS MODBUS Register Count
+237	1	BMS CRC Wire Order
+238	1	BMS CRSF Mirror Enable
+239	1	BMS MODBUS Exception
+240	4	BMS Baud Rate
+244	2	BMS Poll Period
+246	2	BMS Last Packet Age
+248	2	BMS Valid Mask
+250	2	BMS Status Flags
+252	2	BMS Service Error Flags
+256	4	BMS RX Byte Count
+260	4	BMS TX Byte Count
+264	4	BMS RX Frame Count
+268	4	BMS CRC Error Count
+272	4	BMS Timeout Count
+276	2	BMS Voltage
+278	4	BMS Current
+282	1	BMS SOC
+283	1	BMS SOH
+284	2	BMS Temperature
+286	2	BMS Time To Full
+288	2	BMS Time To Empty
+290	2	BMS Hardware Version Raw
+292	2	BMS Firmware Version Raw
+294	2	BMS Raw Status
+296	2	Realtime Tick
+298	1	E-stop Active
+299	2	FET PWM Duty
+301	1	FET PWM Started
+302	1	E-stop Pin Level
+303	1	FET Soft Start Enable
+304	2	FET Soft Start Ramp Time
+306	2	Passthrough Host Overflow Count
+308	2	Passthrough Remote Overflow Count
+316	1	DXL TX Mode
+324	4	DXL Profile Ticks Per us
+328	4	DXL Profile Last RX Idle Ticks
+332	4	DXL Profile Last RX Idle Pending
+336	4	DXL Profile TX Start Ticks
+340	4	DXL Profile TX DMA Enable Ticks
+344	4	DXL Profile TX Complete Ticks
+348	4	DXL Profile TX Length
+352	4	DXL Profile TX Start Idle Delta Ticks
+356	4	DXL Profile TX DMA Enable Idle Delta Ticks
+360	4	DXL Profile TX DMA Setup Ticks
+364	4	DXL Profile TX DMA Transfer Ticks
+368	4	DXL Profile DMA Enable Idle Delta Count
+372	4	DXL Profile DMA Enable Idle Delta Min Ticks
+376	4	DXL Profile DMA Enable Idle Delta Max Ticks
+380	4	UART RX Overflow Dropped Bytes
+384	2	UART RX Overflow Last Available
+386	2	UART RX Overflow Last Dropped
+388	2	UART RX Overflow Last Head
+390	2	UART RX Overflow Last Tail
+392	2	BMS Stale Timeout
+394	2	BMS Raw Fault
+396	1	BMS FET State
+397	1	BMS Operating State
+398	1	BMS Fault Code
+399	1	BMS Fault Active
+400	1	BMS Communication OK
+401	1	BMS Data Stale
+402	1	BMS Last Communication Error
+404	4	BMS Last Valid Update Uptime
+408	4	BMS Protocol Error Count
+412	4	BMS UART Error Count
+416	4	BMS RX Overflow Count
+420	4	BMS Unknown Fault Count
+424	4	BMS Status Mismatch Count
+428	4	BMS MODBUS Exception Count
+432	4	CRSF TX Byte Count
+436	4	CRSF TX Drop Count
+440	4	CRSF RX Overflow Count
+512	2	Indirect Address Write
+640	2	Indirect Address Read
+1152	1	Indirect Data Write
+1216	1	Indirect Data Read
+1472	1	Fault Log Format Version
+1473	1	Fault Log State
+1474	2	Fault Log Record Count
+1476	2	Fault Log Record Capacity
+1478	1	Fault Log Queue Depth
+1479	1	Fault Log Queue Capacity
+1480	4	Fault Log Oldest Sequence
+1484	4	Fault Log Newest Sequence
+1488	4	Fault Log Boot ID
+1492	4	Fault Log Dropped Count
+1496	4	Fault Log Corruption Count
+1500	4	Fault Log Flash Error Count
+1504	4	Fault Log Deferred Erase Count
+1508	4	Fault Log Query Sequence
+1512	1	Fault Log Query Status
+1513	1	Fault Log Last Error
+1520	64	Fault Log Selected Record
+1584	4	Fault Log Clear Command
+1600	2	Remote Interface Version
+1602	2	Remote Capabilities
+1608	1	Remote Stop Sources
+1632	2	Remote 1 CRSF Flags
+1634	2	Remote 1 CRSF Last Frame Age
+1636	4	Remote 1 CRSF Frame Count
+1640	4	Remote 1 CRSF CRC Fail Count
+1644	4	Remote 1 CRSF RX Byte Count
+1648	4	Remote 1 CRSF UART Error Count
+1652	4	Remote 1 CRSF RX Overflow Count
+1656	2	Remote 1 CRSF Link Statistics Age
+1658	1	Remote 1 CRSF RSSI 1
+1659	1	Remote 1 CRSF RSSI 2
+1660	1	Remote 1 CRSF Link Quality
+1661	1	Remote 1 CRSF SNR Raw
+1662	1	Remote 1 CRSF Antenna
+1663	1	Remote 1 CRSF RF Mode
+1664	1	Remote 1 CRSF TX Power
+1665	1	Remote 1 CRSF Downlink RSSI
+1666	1	Remote 1 CRSF Downlink LQ
+1667	1	Remote 1 CRSF Downlink SNR Raw
+1668	2	Remote 1 RC Channel 1
+1670	2	Remote 1 RC Channel 2
+1672	2	Remote 1 RC Channel 3
+1674	2	Remote 1 RC Channel 4
+1676	2	Remote 1 RC Channel 5
+1678	2	Remote 1 RC Channel 6
+1680	2	Remote 1 RC Channel 7
+1682	2	Remote 1 RC Channel 8
+1684	2	Remote 1 RC Channel 9
+1686	2	Remote 1 RC Channel 10
+1688	2	Remote 1 RC Channel 11
+1690	2	Remote 1 RC Channel 12
+1692	2	Remote 1 RC Channel 13
+1694	2	Remote 1 RC Channel 14
+1696	2	Remote 1 RC Channel 15
+1698	2	Remote 1 RC Channel 16
+1704	4	Remote 1 CRSF TX Byte Count
+1708	4	Remote 1 CRSF TX Drop Count
+1712	4	Remote 1 CRSF Connection Generation
+1728	2	Remote 2 CRSF Flags
+1730	2	Remote 2 CRSF Last Frame Age
+1732	4	Remote 2 CRSF Frame Count
+1736	4	Remote 2 CRSF CRC Fail Count
+1740	4	Remote 2 CRSF RX Byte Count
+1744	4	Remote 2 CRSF UART Error Count
+1748	4	Remote 2 CRSF RX Overflow Count
+1752	2	Remote 2 CRSF Link Statistics Age
+1754	1	Remote 2 CRSF RSSI 1
+1755	1	Remote 2 CRSF RSSI 2
+1756	1	Remote 2 CRSF Link Quality
+1757	1	Remote 2 CRSF SNR Raw
+1758	1	Remote 2 CRSF Antenna
+1759	1	Remote 2 CRSF RF Mode
+1760	1	Remote 2 CRSF TX Power
+1761	1	Remote 2 CRSF Downlink RSSI
+1762	1	Remote 2 CRSF Downlink LQ
+1763	1	Remote 2 CRSF Downlink SNR Raw
+1764	2	Remote 2 RC Channel 1
+1766	2	Remote 2 RC Channel 2
+1768	2	Remote 2 RC Channel 3
+1770	2	Remote 2 RC Channel 4
+1772	2	Remote 2 RC Channel 5
+1774	2	Remote 2 RC Channel 6
+1776	2	Remote 2 RC Channel 7
+1778	2	Remote 2 RC Channel 8
+1780	2	Remote 2 RC Channel 9
+1782	2	Remote 2 RC Channel 10
+1784	2	Remote 2 RC Channel 11
+1786	2	Remote 2 RC Channel 12
+1788	2	Remote 2 RC Channel 13
+1790	2	Remote 2 RC Channel 14
+1792	2	Remote 2 RC Channel 15
+1794	2	Remote 2 RC Channel 16
+1800	4	Remote 2 CRSF TX Byte Count
+1804	4	Remote 2 CRSF TX Drop Count
+1808	4	Remote 2 CRSF Connection Generation
+1856	1	Remote 2 Enable
+1857	1	Remote 2 Applied Enable
+1858	1	Remote 2 Driver State
+1859	1	Remote 2 Save State
+1860	1	Remote 2 Saved Enable
+1861	1	Remote 2 Reboot Required
+1862	2	Remote Reserved

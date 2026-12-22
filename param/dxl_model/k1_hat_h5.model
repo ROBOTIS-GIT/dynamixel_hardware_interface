@@ -1,0 +1,235 @@
+[unit info]
+Data Name	value	unit	Sign Type	Offset
+Model Number	1	1	unsigned	0.0
+Model Information	1	1	unsigned	0.0
+Firmware Version	1	1	unsigned	0.0
+ID	1	1	unsigned	0.0
+Baud Rate (Bus)	1	1	unsigned	0.0
+Return Delay Time	2.0	usec	unsigned	0.0
+DHCP Enable	1	1	unsigned	0.0
+IP Address	1	1	unsigned	0.0
+Subnet Mask	1	1	unsigned	0.0
+Gateway	1	1	unsigned	0.0
+Socket 1 Protocol	1	1	unsigned	0.0
+Socket 2 Protocol	1	1	unsigned	0.0
+Socket 3 Protocol	1	1	unsigned	0.0
+Socket 4 Protocol	1	1	unsigned	0.0
+Socket 5 Protocol	1	1	unsigned	0.0
+C5 Link Socket Protocol	1	1	unsigned	0.0
+Socket 1 Port	1	1	unsigned	0.0
+Socket 2 Port	1	1	unsigned	0.0
+Socket 3 Port	1	1	unsigned	0.0
+Socket 4 Port	1	1	unsigned	0.0
+Socket 5 Port	1	1	unsigned	0.0
+C5 Link Socket Port	1	1	unsigned	0.0
+DXL 1 Baud Rate	1	1	unsigned	0.0
+DXL 2 Baud Rate	1	1	unsigned	0.0
+DXL 3 Baud Rate	1	1	unsigned	0.0
+DXL 4 Baud Rate	1	1	unsigned	0.0
+DXL 5 Baud Rate	1	1	unsigned	0.0
+C5 Link Baud Rate	1	1	unsigned	0.0
+C5 Link Applied Baud Rate	1	1	unsigned	0.0
+C5 Link Baud Apply Pending	1	1	unsigned	0.0
+C5 Link Baud Apply Count	1	1	unsigned	0.0
+VCP Requested Route	1	1	unsigned	0.0
+VCP Applied Route	1	1	unsigned	0.0
+VCP Route State	1	1	unsigned	0.0
+VCP Route Last Error	1	1	unsigned	0.0
+VCP Route Switch Count	1	1	unsigned	0.0
+VCP Route Reject Count	1	1	unsigned	0.0
+Control CDC Signature	1	1	unsigned	0.0
+Control CDC Backpressure Count	1	1	unsigned	0.0
+Control CDC Rearm Count	1	1	unsigned	0.0
+Control CDC Invariant Drop Count	1	1	unsigned	0.0
+Control CDC Pending Length	1	byte	unsigned	0.0
+Control CDC Pending High Water	1	byte	unsigned	0.0
+Fault Log Format Version	1	1	unsigned	0.0
+Fault Log State	1	1	unsigned	0.0
+Fault Log Record Count	1	1	unsigned	0.0
+Fault Log Record Capacity	1	1	unsigned	0.0
+Fault Log Queue Depth	1	1	unsigned	0.0
+Fault Log Queue Capacity	1	1	unsigned	0.0
+Fault Log Oldest Sequence	1	1	unsigned	0.0
+Fault Log Newest Sequence	1	1	unsigned	0.0
+Fault Log Boot ID	1	1	unsigned	0.0
+Fault Log Dropped Count	1	1	unsigned	0.0
+Fault Log Corruption Count	1	1	unsigned	0.0
+Fault Log Flash Error Count	1	1	unsigned	0.0
+Fault Log Deferred Erase Count	1	1	unsigned	0.0
+Fault Log Query Sequence	1	1	unsigned	0.0
+Fault Log Query Status	1	1	unsigned	0.0
+Fault Log Last Error	1	1	unsigned	0.0
+Fault Log Selected Record	1	1	unsigned	0.0
+Fault Log Clear Command	1	1	unsigned	0.0
+C5 Transport Profile Version	1	1	unsigned	0.0
+C5 Transport State	1	1	unsigned	0.0
+C5 Transport Owner	1	1	unsigned	0.0
+C5 Transport Last Error	1	1	unsigned	0.0
+C5 Transport Backpressure Count	1	1	unsigned	0.0
+C5 Transport Send OK Count	1	1	unsigned	0.0
+C5 Transport Ambiguous Delivery Count	1	1	unsigned	0.0
+C5 UART TX Recovery Count	1	1	unsigned	0.0
+C5 Transport Peer Conflict Count	1	1	unsigned	0.0
+C5 Transport Max Process Time	1	usec	unsigned	0.0
+C5 Transport Budget Violation Count	1	1	unsigned	0.0
+Service Socket Profile Version	1	1	unsigned	0.0
+Service Socket State	1	1	unsigned	0.0
+Service Socket Last Error	1	1	unsigned	0.0
+Service Socket Send OK Count	1	1	unsigned	0.0
+Service Socket Backpressure Count	1	1	unsigned	0.0
+Service Socket Failed Send Count	1	1	unsigned	0.0
+Service Socket Ambiguous Send Count	1	1	unsigned	0.0
+Service Socket Rejected Submit Count	1	1	unsigned	0.0
+Service Socket Max Process Time	1	usec	unsigned	0.0
+Service Socket Budget Violation Count	1	1	unsigned	0.0
+Ethernet Startup Profile Version	1	1	unsigned	0.0
+Ethernet Startup State	1	1	unsigned	0.0
+Ethernet Ready	1	1	unsigned	0.0
+Ethernet Startup Attempt	1	1	unsigned	0.0
+Ethernet Startup Last Error	1	1	unsigned	0.0
+Ethernet Startup Last Register	1	1	unsigned	0.0
+Ethernet Startup Actual Value	1	1	unsigned	0.0
+Ethernet Startup Expected Value	1	1	unsigned	0.0
+Ethernet Startup Attempt Limit	1	1	unsigned	0.0
+Ethernet Startup Failure Count	1	1	unsigned	0.0
+Ethernet Startup Retry Count	1	1	unsigned	0.0
+Ethernet Startup Last Failure Uptime	1	ms	unsigned	0.0
+Ethernet Startup Recovered Count	1	1	unsigned	0.0
+Ethernet Startup Last Success Uptime	1	ms	unsigned	0.0
+Factory Data Schema	1	1	unsigned	0.0
+Factory Data State	1	1	unsigned	0.0
+Factory Data Length	1	1	unsigned	0.0
+Factory Data Generation	1	1	unsigned	0.0
+Factory Data CRC32	1	1	unsigned	0.0
+Factory Device UID	1	1	unsigned	0.0
+Factory Status Reserved	1	1	unsigned	0.0
+Factory Record Version	1	1	unsigned	0.0
+Factory Board Kind	1	1	unsigned	0.0
+Factory Record Reserved	1	1	unsigned	0.0
+Factory Model Number	1	1	unsigned	0.0
+Factory Record Flags	1	1	unsigned	0.0
+Factory Production Time	1	1	unsigned	0.0
+Factory Stored UID	1	1	unsigned	0.0
+Factory C5 UID	1	1	unsigned	0.0
+Factory Serial Number	1	1	unsigned	0.0
+Factory Hardware Revision	1	1	unsigned	0.0
+Factory Lot Number	1	1	unsigned	0.0
+Factory Data Reserved	1	1	unsigned	0.0
+
+[control table]
+Address	Size	Data Name
+0	2	Model Number
+2	4	Model Information
+6	1	Firmware Version
+7	1	ID
+8	1	Baud Rate (Bus)
+9	1	Return Delay Time
+19	1	DHCP Enable
+20	4	IP Address
+24	4	Subnet Mask
+28	4	Gateway
+34	1	Socket 1 Protocol
+35	1	Socket 2 Protocol
+36	1	Socket 3 Protocol
+37	1	Socket 4 Protocol
+38	1	Socket 5 Protocol
+39	1	C5 Link Socket Protocol
+40	2	Socket 1 Port
+42	2	Socket 2 Port
+44	2	Socket 3 Port
+46	2	Socket 4 Port
+48	2	Socket 5 Port
+50	2	C5 Link Socket Port
+54	1	DXL 1 Baud Rate
+55	1	DXL 2 Baud Rate
+56	1	DXL 3 Baud Rate
+57	1	DXL 4 Baud Rate
+58	1	DXL 5 Baud Rate
+59	1	C5 Link Baud Rate
+60	1	C5 Link Applied Baud Rate
+61	1	C5 Link Baud Apply Pending
+64	4	C5 Link Baud Apply Count
+68	1	VCP Requested Route
+69	1	VCP Applied Route
+70	1	VCP Route State
+71	1	VCP Route Last Error
+72	4	VCP Route Switch Count
+76	4	VCP Route Reject Count
+620	4	Control CDC Signature
+624	4	Control CDC Backpressure Count
+628	4	Control CDC Rearm Count
+632	4	Control CDC Invariant Drop Count
+636	2	Control CDC Pending Length
+638	2	Control CDC Pending High Water
+640	1	Fault Log Format Version
+641	1	Fault Log State
+642	2	Fault Log Record Count
+644	2	Fault Log Record Capacity
+646	1	Fault Log Queue Depth
+647	1	Fault Log Queue Capacity
+648	4	Fault Log Oldest Sequence
+652	4	Fault Log Newest Sequence
+656	4	Fault Log Boot ID
+660	4	Fault Log Dropped Count
+664	4	Fault Log Corruption Count
+668	4	Fault Log Flash Error Count
+672	4	Fault Log Deferred Erase Count
+676	4	Fault Log Query Sequence
+680	1	Fault Log Query Status
+681	1	Fault Log Last Error
+688	64	Fault Log Selected Record
+752	4	Fault Log Clear Command
+768	1	C5 Transport Profile Version
+769	1	C5 Transport State
+770	1	C5 Transport Owner
+771	1	C5 Transport Last Error
+772	4	C5 Transport Backpressure Count
+776	4	C5 Transport Send OK Count
+780	4	C5 Transport Ambiguous Delivery Count
+784	4	C5 UART TX Recovery Count
+788	4	C5 Transport Peer Conflict Count
+792	4	C5 Transport Max Process Time
+796	4	C5 Transport Budget Violation Count
+800	1	Service Socket Profile Version
+801	1	Service Socket State
+802	1	Service Socket Last Error
+804	4	Service Socket Send OK Count
+808	4	Service Socket Backpressure Count
+812	4	Service Socket Failed Send Count
+816	4	Service Socket Ambiguous Send Count
+820	4	Service Socket Rejected Submit Count
+824	4	Service Socket Max Process Time
+828	4	Service Socket Budget Violation Count
+832	1	Ethernet Startup Profile Version
+833	1	Ethernet Startup State
+834	1	Ethernet Ready
+835	1	Ethernet Startup Attempt
+836	1	Ethernet Startup Last Error
+837	1	Ethernet Startup Last Register
+838	2	Ethernet Startup Actual Value
+840	2	Ethernet Startup Expected Value
+842	1	Ethernet Startup Attempt Limit
+844	4	Ethernet Startup Failure Count
+848	4	Ethernet Startup Retry Count
+852	4	Ethernet Startup Last Failure Uptime
+856	4	Ethernet Startup Recovered Count
+860	4	Ethernet Startup Last Success Uptime
+2816	1	Factory Data Schema
+2817	1	Factory Data State
+2818	2	Factory Data Length
+2820	4	Factory Data Generation
+2824	4	Factory Data CRC32
+2828	12	Factory Device UID
+2840	8	Factory Status Reserved
+2848	2	Factory Record Version
+2850	1	Factory Board Kind
+2851	1	Factory Record Reserved
+2852	2	Factory Model Number
+2854	2	Factory Record Flags
+2856	4	Factory Production Time
+2860	12	Factory Stored UID
+2872	12	Factory C5 UID
+2884	32	Factory Serial Number
+2916	16	Factory Hardware Revision
+2932	24	Factory Lot Number
+2956	20	Factory Data Reserved
