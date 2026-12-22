@@ -1028,14 +1028,6 @@ DxlError Dynamixel::WriteMultiDxlData()
     if (sensor_dummy_byte_) {
       if (!OptimizedSyncReadConfigured()) {return DxlError::SYNC_WRITE_FAIL;}
       if (optimized_sync_read_rx_pending_) {return DxlError::OPTIMIZED_NO_TRANSFER;}
-      const double value = *sensor_dummy_byte_;
-      if (!(value >= 0 && value <= 255) || std::trunc(value) != value) {
-        return DxlError::SYNC_WRITE_FAIL;
-      }
-      auto byte = static_cast<uint8_t>(value);
-      if (!group_optimized_sync_read_->changeParam(read_data_list_.front().comm_id, &byte)) {
-        return DxlError::SYNC_WRITE_FAIL;
-      }
       return SetDxlValueToOptimizedSyncReadWrite();
     }
     return byte_outputs_.empty() ? DxlError::OK : writeChangedByte();
@@ -1436,13 +1428,15 @@ DxlError Dynamixel::SetOptimizedSyncReadHandler(std::vector<uint8_t> id_arr)
   uint16_t write_addr = 0;
   uint16_t write_size = 0;
   if (sensor_dummy_byte_) {
-    const auto model = dxl_info_.dxl_info_by_comm_.at(first_id).at(first_id).model_num;
-    if (id_arr.size() != 1 || (model != 5105 && model != 42689)) {
+    uint8_t model_size = 0;
+    if (id_arr.size() != 1 ||
+      !dxl_info_.GetDxlControlItem(first_id, first_id, "Model Number", write_addr, model_size) ||
+      write_addr != 0 || model_size != 2)
+    {
       return DxlError::SET_SYNC_WRITE_FAIL;
     }
-    // Both sensor firmwares skip the read-only Model Number byte at address zero.
+    // Read After Write skips the read-only low byte of Model Number.
     write_size = 1;
-    *sensor_dummy_byte_ = static_cast<uint8_t>(model);
   } else if (!optimized_read_only_) {
     const auto & layout = indirect_info_write_.at(first_id);
     write_addr = layout.indirect_data_addr;
@@ -1479,6 +1473,14 @@ DxlError Dynamixel::SetOptimizedSyncReadHandler(std::vector<uint8_t> id_arr)
         packet_handler_->getTxRxResult(dxl_comm_result));
       DisableOptimizedSyncRead(diagnostics::FallbackReason::SetupFailed);
       return DxlError::SET_SYNC_WRITE_FAIL;
+    }
+    if (sensor_dummy_byte_) {
+      // The SDK copies this fixed payload and reuses it across requests and retries.
+      uint8_t dummy = 0;
+      if (!group_optimized_sync_read_->addParam(first_id, &dummy)) {
+        DisableOptimizedSyncRead(diagnostics::FallbackReason::SetupFailed);
+        return DxlError::SET_SYNC_WRITE_FAIL;
+      }
     }
   }
 

@@ -730,18 +730,26 @@ class SensorStartup : public RuntimeState, public testing::WithParamInterface<ui
 TEST_P(SensorStartup, RetriesOnlyTheReadOnlyDummyByte)
 {
   hardware.on_export_state_interfaces();
-  hardware.on_export_command_interfaces();
+  const auto commands = hardware.on_export_command_interfaces();
   const rclcpp_lifecycle::State state(2, "inactive");
   motor.drop_next_reply = true;
   ASSERT_EQ(hardware.on_activate(state), Callback::SUCCESS);
   EXPECT_EQ(motor.optimized_writes.load(), 2u);
   EXPECT_TRUE(motor.repeated_command_matches.load());
-  EXPECT_EQ(motor.lastOptimizedCommand(), std::vector<uint8_t>({static_cast<uint8_t>(GetParam())}));
+  EXPECT_EQ(motor.lastOptimizedCommand(), std::vector<uint8_t>{0});
+
+  ASSERT_EQ(commands.size(), 1u);
+  ASSERT_TRUE(commands.front()->set_value(42.0));
+  const auto period = rclcpp::Duration::from_seconds(.001);
+  ASSERT_EQ(hardware.write(rclcpp::Time(0), period), hardware_interface::return_type::OK);
+  ASSERT_EQ(hardware.read(rclcpp::Time(0), period), hardware_interface::return_type::OK);
+  EXPECT_EQ(motor.optimized_writes.load(), 3u);
+  EXPECT_EQ(motor.lastOptimizedCommand(), std::vector<uint8_t>{0});
   EXPECT_EQ(motor.torque_on.load(), 0u);
   ASSERT_EQ(hardware.on_deactivate(state), Callback::SUCCESS);
 }
 
-INSTANTIATE_TEST_SUITE_P(Sensors, SensorStartup, testing::Values(5105, 42689));
+INSTANTIATE_TEST_SUITE_P(Sensors, SensorStartup, testing::Values(65002, 65024));
 
 class PositionStartup : public RuntimeState
 {
