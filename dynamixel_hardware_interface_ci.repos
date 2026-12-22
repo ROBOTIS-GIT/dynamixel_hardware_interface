@@ -2,4 +2,4 @@ repositories:
   DynamixelSDK:
     type: git
     url: https://github.com/ROBOTIS-GIT/DynamixelSDK.git
-    version: fa0ad6cc29f2ea855a62c9a25747059398f376a7
+    version: d1c0ff87c65cb5794d15e963796475fbdce1d07a
