@@ -14,7 +14,8 @@
 //
 // Author: Wonho Yun
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__RESPONSE_EVIDENCE_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__RESPONSE_EVIDENCE_HPP_
 
 #include <array>
 #include <atomic>
@@ -65,3 +66,5 @@ private:
   alignas(64) std::atomic<unsigned> tail_{0};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__RESPONSE_EVIDENCE_HPP_

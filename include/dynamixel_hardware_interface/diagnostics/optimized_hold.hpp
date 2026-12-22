@@ -14,7 +14,8 @@
 //
 // Authors: Wonho Yun, Woojin Wie
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__OPTIMIZED_HOLD_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__OPTIMIZED_HOLD_HPP_
 
 #include <cstdint>
 #include <string>
@@ -61,3 +62,5 @@ private:
   int64_t next_warn_ns_{};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__OPTIMIZED_HOLD_HPP_

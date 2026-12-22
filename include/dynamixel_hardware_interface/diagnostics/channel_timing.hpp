@@ -14,7 +14,8 @@
 //
 // Author: Woojin Wie
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__CHANNEL_TIMING_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__CHANNEL_TIMING_HPP_
 
 #include <algorithm>
 #include <array>
@@ -63,3 +64,5 @@ struct TimingWindow
   double gap_threshold_us{};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__CHANNEL_TIMING_HPP_

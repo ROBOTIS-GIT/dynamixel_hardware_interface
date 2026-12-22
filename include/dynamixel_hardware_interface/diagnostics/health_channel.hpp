@@ -14,7 +14,8 @@
 //
 // Authors: Wonho Yun, Woojin Wie
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__HEALTH_CHANNEL_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__HEALTH_CHANNEL_HPP_
 
 #include <array>
 #include <atomic>
@@ -525,3 +526,5 @@ private:
   std::array<std::atomic<uint8_t>, kMaxDevices> firmware_versions_{};
 };
 }  // namespace dynamixel_hardware_interface::diagnostics
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__HEALTH_CHANNEL_HPP_

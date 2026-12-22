@@ -14,7 +14,8 @@
 //
 // Author: Wonho Yun
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__STARTUP_JOURNAL_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__STARTUP_JOURNAL_HPP_
 
 #include <chrono>
 #include <filesystem>
@@ -53,3 +54,5 @@ diagnostic_msgs::msg::DiagnosticStatus replayStartupRecord(
   const diagnostic_msgs::msg::DiagnosticArray & record, const std::string & run_id,
   int64_t now_unix_ns, std::chrono::nanoseconds incomplete_timeout);
 }  // namespace dynamixel_hardware_interface::diagnostics
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DIAGNOSTICS__STARTUP_JOURNAL_HPP_

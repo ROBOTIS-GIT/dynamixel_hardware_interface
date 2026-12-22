@@ -14,7 +14,8 @@
 //
 // Author: Woojin Wie
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__INTERFACE_MAPPING_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__INTERFACE_MAPPING_HPP_
 
 #include <algorithm>
 #include <cstddef>
@@ -137,3 +138,5 @@ inline std::vector<SensorBinding> bindSensors(
 
 }  // namespace detail
 }  // namespace dynamixel_hardware_interface
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__INTERFACE_MAPPING_HPP_

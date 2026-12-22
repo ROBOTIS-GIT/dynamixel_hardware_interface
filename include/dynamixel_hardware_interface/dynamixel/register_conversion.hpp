@@ -14,7 +14,8 @@
 //
 // Author: Woojin Wie
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__REGISTER_CONVERSION_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__REGISTER_CONVERSION_HPP_
 
 #include <cstdint>
 #include <stdexcept>
@@ -92,3 +93,5 @@ struct RegisterConversion
 
 }  // namespace detail
 }  // namespace dynamixel_hardware_interface
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__REGISTER_CONVERSION_HPP_

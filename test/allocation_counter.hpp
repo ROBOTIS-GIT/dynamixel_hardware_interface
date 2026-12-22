@@ -14,7 +14,8 @@
 //
 // Authors: Wonho Yun, Woojin Wie
 
-#pragma once
+#ifndef ALLOCATION_COUNTER_HPP_
+#define ALLOCATION_COUNTER_HPP_
 
 #include <cstddef>
 
@@ -23,3 +24,5 @@ namespace dynamixel_hardware_interface::test
 inline thread_local bool count_allocations = false;
 inline thread_local std::size_t allocation_count = 0;
 }  // namespace dynamixel_hardware_interface::test
+
+#endif  // ALLOCATION_COUNTER_HPP_

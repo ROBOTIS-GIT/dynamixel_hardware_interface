@@ -14,7 +14,8 @@
 //
 // Authors: Wonho Yun, Woojin Wie
 
-#pragma once
+#ifndef DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__OPTIMIZED_PORT_RECOVERY_HPP_
+#define DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__OPTIMIZED_PORT_RECOVERY_HPP_
 
 #include <memory>
 #include "dynamixel_hardware_interface/diagnostics/optimized_hold.hpp"
@@ -66,3 +67,5 @@ private:
   unsigned failed_in_streak_{0};
 };
 }  // namespace dynamixel_hardware_interface
+
+#endif  // DYNAMIXEL_HARDWARE_INTERFACE__DYNAMIXEL__OPTIMIZED_PORT_RECOVERY_HPP_
