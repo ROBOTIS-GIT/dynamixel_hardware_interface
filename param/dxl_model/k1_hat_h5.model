@@ -15,24 +15,29 @@ Socket 2 Protocol	1	1	unsigned	0.0
 Socket 3 Protocol	1	1	unsigned	0.0
 Socket 4 Protocol	1	1	unsigned	0.0
 Socket 5 Protocol	1	1	unsigned	0.0
-C5 Link Socket Protocol	1	1	unsigned	0.0
+Socket 6 Protocol	1	1	unsigned	0.0
 Socket 1 Port	1	1	unsigned	0.0
 Socket 2 Port	1	1	unsigned	0.0
 Socket 3 Port	1	1	unsigned	0.0
 Socket 4 Port	1	1	unsigned	0.0
 Socket 5 Port	1	1	unsigned	0.0
-C5 Link Socket Port	1	1	unsigned	0.0
+Socket 6 Port	1	1	unsigned	0.0
 DXL 1 Baud Rate	1	1	unsigned	0.0
 DXL 2 Baud Rate	1	1	unsigned	0.0
 DXL 3 Baud Rate	1	1	unsigned	0.0
 DXL 4 Baud Rate	1	1	unsigned	0.0
 DXL 5 Baud Rate	1	1	unsigned	0.0
-C5 Link Baud Rate	1	1	unsigned	0.0
-C5 Link Applied Baud Rate	1	1	unsigned	0.0
-C5 Link Baud Apply Pending	1	1	unsigned	0.0
-C5 Link Baud Apply Count	1	1	unsigned	0.0
-VCP Requested Route	1	1	unsigned	0.0
-VCP Applied Route	1	1	unsigned	0.0
+DXL 6 Baud Rate	1	1	unsigned	0.0
+DXL 1 Applied Baud Rate	1	1	unsigned	0.0
+DXL 2 Applied Baud Rate	1	1	unsigned	0.0
+DXL 3 Applied Baud Rate	1	1	unsigned	0.0
+DXL 4 Applied Baud Rate	1	1	unsigned	0.0
+DXL 5 Applied Baud Rate	1	1	unsigned	0.0
+DXL 6 Applied Baud Rate	1	1	unsigned	0.0
+Baud Apply Pending Mask	1	1	unsigned	0.0
+Bridge USB Owner	1	1	unsigned	0.0
+VCP Requested Channel Mask	1	1	unsigned	0.0
+VCP Applied Channel Mask	1	1	unsigned	0.0
 VCP Route State	1	1	unsigned	0.0
 VCP Route Last Error	1	1	unsigned	0.0
 VCP Route Switch Count	1	1	unsigned	0.0
@@ -61,17 +66,16 @@ Fault Log Query Status	1	1	unsigned	0.0
 Fault Log Last Error	1	1	unsigned	0.0
 Fault Log Selected Record	1	1	unsigned	0.0
 Fault Log Clear Command	1	1	unsigned	0.0
-C5 Transport Profile Version	1	1	unsigned	0.0
-C5 Transport State	1	1	unsigned	0.0
-C5 Transport Owner	1	1	unsigned	0.0
-C5 Transport Last Error	1	1	unsigned	0.0
-C5 Transport Backpressure Count	1	1	unsigned	0.0
-C5 Transport Send OK Count	1	1	unsigned	0.0
-C5 Transport Ambiguous Delivery Count	1	1	unsigned	0.0
-C5 UART TX Recovery Count	1	1	unsigned	0.0
-C5 Transport Peer Conflict Count	1	1	unsigned	0.0
-C5 Transport Max Process Time	1	usec	unsigned	0.0
-C5 Transport Budget Violation Count	1	1	unsigned	0.0
+Bridge Status Version	1	1	unsigned	0.0
+Bridge Busy Mask	1	1	unsigned	0.0
+Bridge UDP Mask	1	1	unsigned	0.0
+Bridge Config Pending Mask	1	1	unsigned	0.0
+Socket 1 Peer Conflict Count	1	1	unsigned	0.0
+Socket 2 Peer Conflict Count	1	1	unsigned	0.0
+Socket 3 Peer Conflict Count	1	1	unsigned	0.0
+Socket 4 Peer Conflict Count	1	1	unsigned	0.0
+Socket 5 Peer Conflict Count	1	1	unsigned	0.0
+Socket 6 Peer Conflict Count	1	1	unsigned	0.0
 Service Socket Profile Version	1	1	unsigned	0.0
 Service Socket State	1	1	unsigned	0.0
 Service Socket Last Error	1	1	unsigned	0.0
@@ -133,24 +137,29 @@ Address	Size	Data Name
 36	1	Socket 3 Protocol
 37	1	Socket 4 Protocol
 38	1	Socket 5 Protocol
-39	1	C5 Link Socket Protocol
+39	1	Socket 6 Protocol
 40	2	Socket 1 Port
 42	2	Socket 2 Port
 44	2	Socket 3 Port
 46	2	Socket 4 Port
 48	2	Socket 5 Port
-50	2	C5 Link Socket Port
+50	2	Socket 6 Port
 54	1	DXL 1 Baud Rate
 55	1	DXL 2 Baud Rate
 56	1	DXL 3 Baud Rate
 57	1	DXL 4 Baud Rate
 58	1	DXL 5 Baud Rate
-59	1	C5 Link Baud Rate
-60	1	C5 Link Applied Baud Rate
-61	1	C5 Link Baud Apply Pending
-64	4	C5 Link Baud Apply Count
-68	1	VCP Requested Route
-69	1	VCP Applied Route
+59	1	DXL 6 Baud Rate
+60	1	DXL 1 Applied Baud Rate
+61	1	DXL 2 Applied Baud Rate
+62	1	DXL 3 Applied Baud Rate
+63	1	DXL 4 Applied Baud Rate
+64	1	DXL 5 Applied Baud Rate
+65	1	DXL 6 Applied Baud Rate
+66	1	Baud Apply Pending Mask
+67	1	Bridge USB Owner
+68	1	VCP Requested Channel Mask
+69	1	VCP Applied Channel Mask
 70	1	VCP Route State
 71	1	VCP Route Last Error
 72	4	VCP Route Switch Count
@@ -179,17 +188,16 @@ Address	Size	Data Name
 681	1	Fault Log Last Error
 688	64	Fault Log Selected Record
 752	4	Fault Log Clear Command
-768	1	C5 Transport Profile Version
-769	1	C5 Transport State
-770	1	C5 Transport Owner
-771	1	C5 Transport Last Error
-772	4	C5 Transport Backpressure Count
-776	4	C5 Transport Send OK Count
-780	4	C5 Transport Ambiguous Delivery Count
-784	4	C5 UART TX Recovery Count
-788	4	C5 Transport Peer Conflict Count
-792	4	C5 Transport Max Process Time
-796	4	C5 Transport Budget Violation Count
+768	1	Bridge Status Version
+769	1	Bridge Busy Mask
+770	1	Bridge UDP Mask
+771	1	Bridge Config Pending Mask
+772	4	Socket 1 Peer Conflict Count
+776	4	Socket 2 Peer Conflict Count
+780	4	Socket 3 Peer Conflict Count
+784	4	Socket 4 Peer Conflict Count
+788	4	Socket 5 Peer Conflict Count
+792	4	Socket 6 Peer Conflict Count
 800	1	Service Socket Profile Version
 801	1	Service Socket State
 802	1	Service Socket Last Error
