@@ -1,0 +1,13 @@
+[unit info]
+Data Name	value	unit	Sign Type	Offset
+Model Information	1.0	raw	unsigned	0.0
+Hardware Error Status	1.0	raw	unsigned	0.0
+[control table]
+Address	Size	Data Name
+0	2	Model Number
+2	4	Model Information
+6	1	Firmware Version
+7	1	ID
+24	1	Hardware Error Status
+200	2	Indirect Address Read
+300	1	Indirect Data Read

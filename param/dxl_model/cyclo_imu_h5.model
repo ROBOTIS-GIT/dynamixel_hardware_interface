@@ -1,0 +1,387 @@
+[unit info]
+Data Name	value	unit	Sign Type	Offset
+Model Number	1	1	unsigned	0.0
+Model Information	1	1	unsigned	0.0
+Firmware Version	1	1	unsigned	0.0
+ID	1	1	unsigned	0.0
+Baud Rate (Bus)	1	1	unsigned	0.0
+Return Delay Time	2.0	usec	unsigned	0.0
+Calibration Backup Schema	1	1	unsigned	0.0
+Calibration Backup State	1	1	unsigned	0.0
+Calibration Backup Result	1	1	unsigned	0.0
+Calibration Backup Components	1	1	unsigned	0.0
+Calibration Backup Generation	1	1	unsigned	0.0
+Calibration Backup Board Transform	1	1	unsigned	0.0
+Calibration Backup Firmware	1	1	unsigned	0.0
+Calibration Backup Reboot Required	1	1	unsigned	0.0
+Calibration Source Flags	1	1	unsigned	0.0
+Device UID 0	1	1	unsigned	0.0
+Device UID 1	1	1	unsigned	0.0
+Device UID 2	1	1	unsigned	0.0
+Calibration Backup CRC32	1	1	unsigned	0.0
+Calibration Backup Command	1	1	unsigned	0.0
+LED	1	1	unsigned	0.0
+Status Return Level	1	1	unsigned	0.0
+Hardware Error Status	1	1	unsigned	0.0
+IMU Timestamp	1	us	unsigned	0.0
+Angular Velocity X	0.00000095367431640625	rad/s	signed	0.0
+angular_velocity.x	0.00000095367431640625	rad/s	signed	0.0
+Angular Velocity Y	0.00000095367431640625	rad/s	signed	0.0
+angular_velocity.y	0.00000095367431640625	rad/s	signed	0.0
+Angular Velocity Z	0.00000095367431640625	rad/s	signed	0.0
+angular_velocity.z	0.00000095367431640625	rad/s	signed	0.0
+Specific Force X	0.00000095367431640625	m/s^2	signed	0.0
+linear_acceleration.x	0.00000095367431640625	m/s^2	signed	0.0
+Specific Force Y	0.00000095367431640625	m/s^2	signed	0.0
+linear_acceleration.y	0.00000095367431640625	m/s^2	signed	0.0
+Specific Force Z	0.00000095367431640625	m/s^2	signed	0.0
+linear_acceleration.z	0.00000095367431640625	m/s^2	signed	0.0
+Orientation W	0.0000000009313225746154785	1	signed	0.0
+orientation.w	0.0000000009313225746154785	1	signed	0.0
+Orientation X	0.0000000009313225746154785	1	signed	0.0
+orientation.x	0.0000000009313225746154785	1	signed	0.0
+Orientation Y	0.0000000009313225746154785	1	signed	0.0
+orientation.y	0.0000000009313225746154785	1	signed	0.0
+Orientation Z	0.0000000009313225746154785	1	signed	0.0
+orientation.z	0.0000000009313225746154785	1	signed	0.0
+IMU Sample Count	1	1	unsigned	0.0
+Orientation Status	1	1	unsigned	0.0
+Frame	1	1	unsigned	0.0
+Gyro Cal Status	1	1	unsigned	0.0
+IMU Status	1	1	unsigned	0.0
+IMU Source Rate	1	Hz	unsigned	0.0
+IMU Sample Period	1	us	unsigned	0.0
+Temperature	0.01	degC	signed	0.0
+Chip ID	1	1	unsigned	0.0
+WHO AM I	1	1	unsigned	0.0
+FIFO Timestamp Delta	1	us	unsigned	0.0
+FIFO Timestamp Delta Min	1	us	unsigned	0.0
+FIFO Timestamp Delta Max	1	us	unsigned	0.0
+FIFO Max Backlog Samples	1	samples	unsigned	0.0
+FIFO Timing Status	1	1	unsigned	0.0
+IMU Update Count	1	1	unsigned	0.0
+FIFO Invalid Timestamp Count	1	1	unsigned	0.0
+FIFO Backlog Reset Count	1	1	unsigned	0.0
+FIFO Clipped Skipped Count	1	1	unsigned	0.0
+Gyro Bias X Q20	0.00000095367431640625	rad/s	signed	0.0
+Gyro Bias Y Q20	0.00000095367431640625	rad/s	signed	0.0
+Gyro Bias Z Q20	0.00000095367431640625	rad/s	signed	0.0
+Orientation Gyro Source Change Count	1	1	unsigned	0.0
+Gyro Cal Sample Count	1	1	unsigned	0.0
+Gyro LPF Cutoff	1	Hz	unsigned	0.0
+Mount Roll Staging	0.01	deg	signed	0.0
+Mount Pitch Staging	0.01	deg	signed	0.0
+Mount Alignment State	1	1	unsigned	0.0
+Mount Alignment Source	1	1	unsigned	0.0
+Mount Alignment Result	1	1	unsigned	0.0
+Gyro Cal Command	1	1	unsigned	0.0
+Mount Alignment Status	1	1	unsigned	0.0
+Mount Alignment Command	1	1	unsigned	0.0
+Mount Yaw Staging	0.01	deg	signed	0.0
+Accel Cal Timestamp	1	us	unsigned	0.0
+Accel Bias X Q20	0.00000095367431640625	g	signed	0.0
+Accel Bias Y Q20	0.00000095367431640625	g	signed	0.0
+Accel Bias Z Q20	0.00000095367431640625	g	signed	0.0
+Accel Scale X Q20	0.00000095367431640625	1	signed	0.0
+Accel Scale Y Q20	0.00000095367431640625	1	signed	0.0
+Accel Scale Z Q20	0.00000095367431640625	1	signed	0.0
+Accel Cal Update Count	1	1	unsigned	0.0
+Accel Cal Sample Count	1	1	unsigned	0.0
+Accel Cal Saved Version	1	1	unsigned	0.0
+Accel Cal Current Pose	1	1	unsigned	0.0
+Accel Cal Captured Mask	1	1	unsigned	0.0
+Accel Cal Status	1	1	unsigned	0.0
+Accel Cal Command	1	1	unsigned	0.0
+Accel Cal Target Pose	1	1	unsigned	0.0
+Accel Cal Reject Flags	1	1	unsigned	0.0
+Accel Cal Result	1	1	unsigned	0.0
+IMU Sequence	1	1	unsigned	0.0
+Integration End Time	1	us	unsigned	0.0
+Integration DT	1	ns	unsigned	0.0
+Delta Angle X Q30	0.0000000009313225746154785	rad	signed	0.0
+Delta Angle Y Q30	0.0000000009313225746154785	rad	signed	0.0
+Delta Angle Z Q30	0.0000000009313225746154785	rad	signed	0.0
+Delta Velocity X Q24	0.000000059604644775390625	m/s	signed	0.0
+Delta Velocity Y Q24	0.000000059604644775390625	m/s	signed	0.0
+Delta Velocity Z Q24	0.000000059604644775390625	m/s	signed	0.0
+IMU Validity Flags	1	1	unsigned	0.0
+IMU Latched Fault Flags	1	1	unsigned	0.0
+Calibration Generation	1	1	unsigned	0.0
+IMU Profile ID	1	1	unsigned	0.0
+Estimator Mode	1	1	unsigned	0.0
+Gyro Cal Result	1	1	unsigned	0.0
+Precision Level Schema	1	1	unsigned	0.0
+Precision Level State	1	1	unsigned	0.0
+Precision Level Expected Pose	1	1	unsigned	0.0
+Precision Level Captured Mask	1	1	unsigned	0.0
+Precision Level Session	1	1	unsigned	0.0
+Precision Level Calibration Generation	1	1	unsigned	0.0
+Precision Level Reset Generation	1	1	unsigned	0.0
+Precision Level Estimator Generation	1	1	unsigned	0.0
+Precision Relative Yaw 0	0.01	deg	unsigned	0.0
+Precision Relative Yaw 90	0.01	deg	unsigned	0.0
+Precision Relative Yaw 180	0.01	deg	unsigned	0.0
+Precision Relative Yaw 270	0.01	deg	unsigned	0.0
+Precision Relative Yaw Closure	0.01	deg	unsigned	0.0
+Estimated Table Roll	0.01	deg	signed	0.0
+Estimated Table Pitch	0.01	deg	signed	0.0
+Precision Closure Error	0.001	deg	unsigned	0.0
+Precision Pair Axis Error	0.001	deg	unsigned	0.0
+Precision Pair Slope Error	0.001	deg	unsigned	0.0
+Precision Maximum Yaw Error	0.01	deg	unsigned	0.0
+Precision Candidate Tilt	0.01	deg	unsigned	0.0
+Precision Accepted Samples	1	1	unsigned	0.0
+Precision Rejected Samples	1	1	unsigned	0.0
+Precision Restart Count	1	1	unsigned	0.0
+Precision Rejection Flags	1	1	unsigned	0.0
+Precision Solver Flags	1	1	unsigned	0.0
+Indirect Address 1	1	1	unsigned	0.0
+Indirect Address Read	1	1	unsigned	0.0
+Indirect Data 1	1	1	unsigned	0.0
+Indirect Data Read	1	1	unsigned	0.0
+Manual Trim Schema	1	1	unsigned	0.0
+Manual Trim State	1	1	unsigned	0.0
+Manual Trim Result	1	1	unsigned	0.0
+Manual Trim Status	1	1	unsigned	0.0
+Manual Trim Command	1	1	unsigned	0.0
+Manual Trim Roll Staging	0.01	deg	signed	0.0
+Manual Trim Pitch Staging	0.01	deg	signed	0.0
+Manual Trim Active Roll	0.01	deg	signed	0.0
+Manual Trim Active Pitch	0.01	deg	signed	0.0
+Manual Trim Candidate Roll	0.01	deg	signed	0.0
+Manual Trim Candidate Pitch	0.01	deg	signed	0.0
+Manual Trim Saved Version	1	1	unsigned	0.0
+Manual Trim Quaternion W Q30	0.0000000009313225746154785	1	signed	0.0
+Manual Trim Quaternion X Q30	0.0000000009313225746154785	1	signed	0.0
+Manual Trim Quaternion Y Q30	0.0000000009313225746154785	1	signed	0.0
+Manual Trim Quaternion Z Q30	0.0000000009313225746154785	1	signed	0.0
+Manual Trim Base Source	1	1	unsigned	0.0
+Manual Trim Generation	1	1	unsigned	0.0
+Manual Trim Dependency Hash	1	1	unsigned	0.0
+Raw Sensor Schema	1	1	unsigned	0.0
+Raw Sensor Flags	1	1	unsigned	0.0
+Raw Sensor Clip Flags	1	1	unsigned	0.0
+Raw Sensor Native Status	1	1	unsigned	0.0
+Raw Sensor Sequence	1	1	unsigned	0.0
+Raw Sensor Timestamp	1	us	unsigned	0.0
+Raw Gyro X	0.00000095367431640625	rad/s	signed	0.0
+Raw Gyro Y	0.00000095367431640625	rad/s	signed	0.0
+Raw Gyro Z	0.00000095367431640625	rad/s	signed	0.0
+Raw Accel X	0.00000095367431640625	g	signed	0.0
+Raw Accel Y	0.00000095367431640625	g	signed	0.0
+Raw Accel Z	0.00000095367431640625	g	signed	0.0
+Raw Sensor Temperature	0.01	C	signed	0.0
+Raw Sensor Sample Period	1	us	unsigned	0.0
+Factory Data Schema	1	1	unsigned	0.0
+Factory Data State	1	1	unsigned	0.0
+Factory Data Length	1	1	unsigned	0.0
+Factory Data Generation	1	1	unsigned	0.0
+Factory Data CRC32	1	1	unsigned	0.0
+Factory Device UID	1	1	unsigned	0.0
+Factory Status Reserved	1	1	unsigned	0.0
+Factory Record Version	1	1	unsigned	0.0
+Factory Board Kind	1	1	unsigned	0.0
+Factory Record Reserved	1	1	unsigned	0.0
+Factory Model Number	1	1	unsigned	0.0
+Factory Record Flags	1	1	unsigned	0.0
+Factory Production Time	1	1	unsigned	0.0
+Factory Stored UID	1	1	unsigned	0.0
+Factory C5 UID	1	1	unsigned	0.0
+Factory Serial Number	1	1	unsigned	0.0
+Factory Hardware Revision	1	1	unsigned	0.0
+Factory Lot Number	1	1	unsigned	0.0
+Factory Data Reserved	1	1	unsigned	0.0
+
+[control table]
+Address	Size	Data Name
+0	2	Model Number
+2	4	Model Information
+6	1	Firmware Version
+7	1	ID
+8	1	Baud Rate (Bus)
+9	1	Return Delay Time
+12	1	Calibration Backup Schema
+13	1	Calibration Backup State
+14	1	Calibration Backup Result
+15	1	Calibration Backup Components
+16	4	Calibration Backup Generation
+20	4	Calibration Backup Board Transform
+24	2	Calibration Backup Firmware
+26	1	Calibration Backup Reboot Required
+27	1	Calibration Source Flags
+28	4	Device UID 0
+32	4	Device UID 1
+36	4	Device UID 2
+40	4	Calibration Backup CRC32
+44	4	Calibration Backup Command
+65	1	LED
+68	1	Status Return Level
+70	1	Hardware Error Status
+80	4	IMU Timestamp
+84	4	Angular Velocity X
+84	4	angular_velocity.x
+88	4	Angular Velocity Y
+88	4	angular_velocity.y
+92	4	Angular Velocity Z
+92	4	angular_velocity.z
+96	4	Specific Force X
+96	4	linear_acceleration.x
+100	4	Specific Force Y
+100	4	linear_acceleration.y
+104	4	Specific Force Z
+104	4	linear_acceleration.z
+108	4	Orientation W
+108	4	orientation.w
+112	4	Orientation X
+112	4	orientation.x
+116	4	Orientation Y
+116	4	orientation.y
+120	4	Orientation Z
+120	4	orientation.z
+124	4	IMU Sample Count
+128	1	Orientation Status
+129	1	Frame
+130	1	Gyro Cal Status
+131	1	IMU Status
+132	2	IMU Source Rate
+134	2	IMU Sample Period
+136	2	Temperature
+138	1	Chip ID
+139	1	WHO AM I
+140	2	FIFO Timestamp Delta
+142	2	FIFO Timestamp Delta Min
+144	2	FIFO Timestamp Delta Max
+146	1	FIFO Max Backlog Samples
+147	1	FIFO Timing Status
+148	4	IMU Update Count
+152	4	FIFO Invalid Timestamp Count
+156	4	FIFO Backlog Reset Count
+160	4	FIFO Clipped Skipped Count
+164	4	Gyro Bias X Q20
+168	4	Gyro Bias Y Q20
+172	4	Gyro Bias Z Q20
+176	4	Orientation Gyro Source Change Count
+180	2	Gyro Cal Sample Count
+182	2	Gyro LPF Cutoff
+184	2	Mount Roll Staging
+186	2	Mount Pitch Staging
+188	1	Mount Alignment State
+189	1	Mount Alignment Source
+190	1	Mount Alignment Result
+191	1	Gyro Cal Command
+192	1	Mount Alignment Status
+193	1	Mount Alignment Command
+194	2	Mount Yaw Staging
+196	4	Accel Cal Timestamp
+200	4	Accel Bias X Q20
+204	4	Accel Bias Y Q20
+208	4	Accel Bias Z Q20
+212	4	Accel Scale X Q20
+216	4	Accel Scale Y Q20
+220	4	Accel Scale Z Q20
+224	4	Accel Cal Update Count
+228	2	Accel Cal Sample Count
+230	2	Accel Cal Saved Version
+232	1	Accel Cal Current Pose
+233	1	Accel Cal Captured Mask
+234	1	Accel Cal Status
+235	1	Accel Cal Command
+236	1	Accel Cal Target Pose
+237	2	Accel Cal Reject Flags
+239	1	Accel Cal Result
+260	4	IMU Sequence
+264	8	Integration End Time
+272	4	Integration DT
+276	4	Delta Angle X Q30
+280	4	Delta Angle Y Q30
+284	4	Delta Angle Z Q30
+288	4	Delta Velocity X Q24
+292	4	Delta Velocity Y Q24
+296	4	Delta Velocity Z Q24
+300	4	IMU Validity Flags
+304	4	IMU Latched Fault Flags
+308	4	Calibration Generation
+312	2	IMU Profile ID
+314	1	Estimator Mode
+315	1	Gyro Cal Result
+316	1	Precision Level Schema
+317	1	Precision Level State
+318	1	Precision Level Expected Pose
+319	1	Precision Level Captured Mask
+320	4	Precision Level Session
+324	4	Precision Level Calibration Generation
+328	4	Precision Level Reset Generation
+332	4	Precision Level Estimator Generation
+336	2	Precision Relative Yaw 0
+338	2	Precision Relative Yaw 90
+340	2	Precision Relative Yaw 180
+342	2	Precision Relative Yaw 270
+344	2	Precision Relative Yaw Closure
+346	2	Estimated Table Roll
+348	2	Estimated Table Pitch
+350	2	Precision Closure Error
+352	2	Precision Pair Axis Error
+354	2	Precision Pair Slope Error
+356	2	Precision Maximum Yaw Error
+358	2	Precision Candidate Tilt
+360	4	Precision Accepted Samples
+364	4	Precision Rejected Samples
+368	4	Precision Restart Count
+372	4	Precision Rejection Flags
+376	4	Precision Solver Flags
+384	2	Indirect Address 1
+384	2	Indirect Address Read
+512	1	Indirect Data 1
+512	1	Indirect Data Read
+576	1	Manual Trim Schema
+577	1	Manual Trim State
+578	1	Manual Trim Result
+579	1	Manual Trim Status
+580	1	Manual Trim Command
+582	2	Manual Trim Roll Staging
+584	2	Manual Trim Pitch Staging
+586	2	Manual Trim Active Roll
+588	2	Manual Trim Active Pitch
+590	2	Manual Trim Candidate Roll
+592	2	Manual Trim Candidate Pitch
+594	2	Manual Trim Saved Version
+596	4	Manual Trim Quaternion W Q30
+600	4	Manual Trim Quaternion X Q30
+604	4	Manual Trim Quaternion Y Q30
+608	4	Manual Trim Quaternion Z Q30
+612	1	Manual Trim Base Source
+616	4	Manual Trim Generation
+620	4	Manual Trim Dependency Hash
+624	1	Raw Sensor Schema
+625	1	Raw Sensor Flags
+626	1	Raw Sensor Clip Flags
+627	1	Raw Sensor Native Status
+628	4	Raw Sensor Sequence
+632	4	Raw Sensor Timestamp
+636	4	Raw Gyro X
+640	4	Raw Gyro Y
+644	4	Raw Gyro Z
+648	4	Raw Accel X
+652	4	Raw Accel Y
+656	4	Raw Accel Z
+660	2	Raw Sensor Temperature
+662	2	Raw Sensor Sample Period
+2816	1	Factory Data Schema
+2817	1	Factory Data State
+2818	2	Factory Data Length
+2820	4	Factory Data Generation
+2824	4	Factory Data CRC32
+2828	12	Factory Device UID
+2840	8	Factory Status Reserved
+2848	2	Factory Record Version
+2850	1	Factory Board Kind
+2851	1	Factory Record Reserved
+2852	2	Factory Model Number
+2854	2	Factory Record Flags
+2856	4	Factory Production Time
+2860	12	Factory Stored UID
+2872	12	Factory C5 UID
+2884	32	Factory Serial Number
+2916	16	Factory Hardware Revision
+2932	24	Factory Lot Number
+2956	20	Factory Data Reserved

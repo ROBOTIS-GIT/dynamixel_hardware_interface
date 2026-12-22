@@ -16,21 +16,33 @@
 
 #include "dynamixel_hardware_interface/dynamixel/dynamixel.hpp"
 
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
 #include <limits>
-#include <queue>
+#include <iterator>
+
 #include <vector>
 #include <string>
 #include <memory>
 #include <functional>
 #include <thread>
 #include <chrono>
+#include <algorithm>
+
+#include "dynamixel_sdk/port_handler_dynamixel_hub.h"
 
 namespace dynamixel_hardware_interface
 {
 
-constexpr size_t kMaxWriteSize = std::numeric_limits<decltype(IndirectInfo::size)>::max();
-
 Dynamixel::Dynamixel(const char * path)
+: Dynamixel(std::vector<std::string>{path})
+{
+}
+
+Dynamixel::Dynamixel(const std::vector<std::string> & model_directories)
 : port_handler_(nullptr),
   packet_handler_(nullptr),
   group_sync_read_(nullptr),
@@ -40,15 +52,18 @@ Dynamixel::Dynamixel(const char * path)
   group_sync_write_(nullptr),
   group_bulk_write_(nullptr)
 {
-  dxl_info_.SetDxlModelFolderPath(path);
+  for (const auto & directory : model_directories) {
+    dxl_info_.AddDxlModelFolderPath(directory);
+  }
   dxl_info_.InitDxlModelInfo();
-
-  write_item_buf_.clear();
-  read_item_buf_.clear();
 }
 
 Dynamixel::~Dynamixel()
 {
+  if (timestamp_bridge_ && learned_transport_usec_ > 0) {
+    fprintf(stderr, "[%s] Learned optimized transport %.1f us\n",
+      port_handler_->getPortName(), learned_transport_usec_);
+  }
   fprintf(stderr, "Dynamixel destructor start\n");
   if (group_sync_read_) {
     delete group_sync_read_;
@@ -58,6 +73,7 @@ Dynamixel::~Dynamixel()
     delete group_fast_sync_read_;
     group_fast_sync_read_ = nullptr;
   }
+  group_optimized_sync_read_.reset();
   if (group_bulk_read_) {
     delete group_bulk_read_;
     group_bulk_read_ = nullptr;
@@ -196,14 +212,40 @@ void Dynamixel::OverrideUnitInfo(
   bool is_signed,
   double offset_value)
 {
-  // Ensure entry exists
-  (void)dxl_info_.dxl_info_by_comm_[comm_id][id];
-  dxl_info_.dxl_info_by_comm_[comm_id][id].unit_map[data_name] = unit_multiplier;
-  dxl_info_.dxl_info_by_comm_[comm_id][id].sign_type_map[data_name] = is_signed;
-  dxl_info_.dxl_info_by_comm_[comm_id][id].offset_map[data_name] = offset_value;
+  auto & model = dxl_info_.dxl_info_by_comm_[comm_id][id];
+  model.unit_map[data_name] = unit_multiplier;
+  model.sign_type_map[data_name] = is_signed;
+  model.offset_map[data_name] = offset_value;
+
+  // An override can arrive after binding. Update the cached unit before the next write.
+  for (auto * groups : {&read_data_list_, &write_data_list_}) {
+    for (auto & group : *groups) {
+      if (group.comm_id != comm_id) {continue;}
+      for (size_t i = 0; i < group.item_name.size(); ++i) {
+        if (group.id_arr[i] == id && group.item_name[i] == data_name) {
+          group.conversions[i] = detail::RegisterConversion::resolve(
+            dxl_info_, comm_id, id, data_name);
+        }
+      }
+    }
+  }
 }
 
 DxlError Dynamixel::SetupPort(const std::string & port_name, const std::string & baudrate)
+{
+  return SetupPort(port_name, baudrate, std::nullopt);
+}
+
+DxlError Dynamixel::SetupPort(
+  const std::string & port_name, const std::string & baudrate,
+  std::optional<uint8_t> dynamixel_hub_service_id)
+{
+  return SetupPort(port_name, baudrate, dynamixel_hub_service_id, kDefaultBusyPollUs);
+}
+
+DxlError Dynamixel::SetupPort(
+  const std::string & port_name, const std::string & baudrate,
+  std::optional<uint8_t> dynamixel_hub_service_id, int busy_poll_us)
 {
   port_handler_ = dynamixel::PortHandler::getPortHandler(port_name.c_str());
   packet_handler_ = dynamixel::PacketHandler::getPacketHandler();
@@ -238,8 +280,28 @@ DxlError Dynamixel::SetupPort(const std::string & port_name, const std::string &
     return DxlError::OPEN_PORT_FAIL;
   }
 
-  if (port_handler_->setBaudRate(stoi(baudrate))) {
-    fprintf(stderr, "Succeeded to change the baudrate [%s]!\n", baudrate.c_str());
+  auto * bridge = dynamic_cast<dynamixel::PortHandlerDynamixelHubBridge *>(port_handler_);
+  if (bridge && port_name.rfind(dynamixel::dynamixel_hub::kUdpPrefix, 0) == 0) {
+    if (bridge->setBusyPollUsec(busy_poll_us)) {
+      fprintf(stderr, "[%s] SO_BUSY_POLL set to %d us\n", port_name.c_str(), busy_poll_us);
+    } else {
+      const int error = errno;
+      fprintf(stderr, "[%s] Could not set SO_BUSY_POLL to %d us: %s; using socket default\n",
+        port_name.c_str(), busy_poll_us, std::strerror(error));
+    }
+  }
+
+  baudrate_bps_ = stoi(baudrate);
+  if (dynamixel_hub_service_id) {
+    if (!bridge || !bridge->setVerifiedBaudRate(*dynamixel_hub_service_id, baudrate_bps_)) {
+      fprintf(stderr, "Cannot verify %s at %d bps via DYNAMIXEL HUB service ID %u\n",
+        port_name.c_str(), baudrate_bps_, static_cast<unsigned>(*dynamixel_hub_service_id));
+      return DxlError::OPEN_PORT_FAIL;
+    }
+    fprintf(stderr, "Verified %s at %d bps via DYNAMIXEL HUB service ID %u\n",
+      port_name.c_str(), baudrate_bps_, static_cast<unsigned>(*dynamixel_hub_service_id));
+  } else if (port_handler_->setBaudRate(baudrate_bps_)) {
+    fprintf(stderr, "Configured local port timing at %d bps\n", baudrate_bps_);
   } else {
     fprintf(stderr, "Failed to change the baudrate [%s]!\n", baudrate.c_str());
     return DxlError::OPEN_PORT_FAIL;
@@ -247,10 +309,21 @@ DxlError Dynamixel::SetupPort(const std::string & port_name, const std::string &
 
   read_data_list_.clear();
   write_data_list_.clear();
+  bus_protocol_ = {};
   return DxlError::OK;
 }
 
 DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
+{
+  return InitDxlCommImpl(comm_id, id, true);
+}
+
+DxlError Dynamixel::InitDxlCommForRecovery(uint8_t comm_id, uint8_t id)
+{
+  return InitDxlCommImpl(comm_id, id, false);
+}
+
+DxlError Dynamixel::InitDxlCommImpl(uint8_t comm_id, uint8_t id, bool reboot_on_alert)
 {
   uint16_t dxl_model_number;
   uint8_t dxl_error = 0;
@@ -263,7 +336,6 @@ DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
     return DxlError::CANNOT_FIND_CONTROL_ITEM;
   }
 
-  // First, read the model file to get the control table structure
   try {
     dxl_info_.ReadDxlModelFile(comm_id, id, dxl_model_number);
   } catch (const std::exception & e) {
@@ -276,7 +348,6 @@ DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
   if (dxl_error != 0) {
     fprintf(stderr, " - RX_PACKET_ERROR : %s\n", packet_handler_->getRxPacketError(dxl_error));
 
-    // Check if Hardware Error Status control item exists
     uint16_t hw_error_addr, error_code_addr;
     uint8_t hw_error_size, error_code_size;
     bool hw_error_exists = dxl_info_.GetDxlControlItem(
@@ -334,7 +405,9 @@ DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
       );
     }
 
-    Reboot(id);
+    if (reboot_on_alert) {
+      Reboot(id);
+    }
     return DxlError::DXL_HARDWARE_ERROR;
   } else {
     std::string model_name = dxl_info_.GetModelName(dxl_model_number);
@@ -355,6 +428,7 @@ DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
   uint8_t firmware_version = 0;
   DxlError fw_result = ReadFirmwareVersion(comm_id, id, firmware_version);
   if (fw_result == DxlError::OK && firmware_version > 0) {
+    dxl_info_.dxl_info_by_comm_.at(comm_id).at(id).firmware_version = firmware_version;
     try {
       dxl_info_.ReadDxlModelFile(comm_id, id, dxl_model_number, firmware_version);
     } catch (const std::exception & e) {
@@ -367,6 +441,33 @@ DxlError Dynamixel::InitDxlComm(uint8_t comm_id, uint8_t id)
 
   read_data_list_.clear();
   write_data_list_.clear();
+  return DxlError::OK;
+}
+
+DxlError Dynamixel::ReadConfiguredItemsForRecovery()
+{
+  std::vector<std::vector<uint32_t>> values;
+  for (const auto & group : read_data_list_) {
+    std::vector<uint32_t> raw;
+    for (size_t i = 0; i < group.item_name.size(); ++i) {
+      uint32_t value = 0;
+      const auto result = ReadItem(group.comm_id, group.id_arr[i], group.item_name[i], value);
+      if (result != DxlError::OK) {
+        fprintf(stderr, "[Recovery snapshot][ID:%u] %s: %s\n", group.id_arr[i],
+          group.item_name[i].c_str(), DxlErrorToString(result).c_str());
+        return result;
+      }
+      raw.push_back(value);
+    }
+    values.push_back(std::move(raw));
+  }
+  for (size_t g = 0; g < read_data_list_.size(); ++g) {
+    const auto & group = read_data_list_[g];
+    size_t index = 0;
+    ProcessReadData(
+      group, 0,
+      [&values, g, &index](uint8_t, uint16_t, uint8_t) {return values[g][index++];});
+  }
   return DxlError::OK;
 }
 
@@ -398,6 +499,55 @@ void Dynamixel::RWDataReset()
 {
   read_data_list_.clear();
   write_data_list_.clear();
+  byte_outputs_.clear();
+  next_byte_output_ = 0;
+  bus_protocol_ = {};
+}
+
+void Dynamixel::ResetCommunicationForRecovery()
+{
+  ResetOptimizedSyncReadPipeline();
+  RWDataReset();
+  use_fast_read_protocol_ = true;
+  fast_read_permanent_ = false;
+  fast_read_fail_count_ = 0;
+  use_optimized_sync_read_protocol_ = true;
+  optimized_sync_read_permanent_ = false;
+  optimized_sync_read_fail_count_ = 0;
+}
+
+DxlError Dynamixel::AppendGroupItems(
+  std::vector<RWItemList> & groups, uint8_t comm_id, uint8_t id,
+  const std::vector<std::string> & names,
+  const std::vector<std::shared_ptr<double>> & values)
+{
+  std::vector<uint16_t> addresses(names.size());
+  std::vector<uint8_t> sizes(names.size());
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (!dxl_info_.GetDxlControlItem(comm_id, id, names[i], addresses[i], sizes[i])) {
+      fprintf(
+        stderr, "[comm_id:%03d][ID:%03d] Cannot find control item in model file : %s\n",
+        comm_id, id, names[i].c_str());
+      return DxlError::CANNOT_FIND_CONTROL_ITEM;
+    }
+  }
+  auto group = std::find_if(
+    groups.begin(), groups.end(), [comm_id](const auto & g) {return g.comm_id == comm_id;});
+  if (group == groups.end()) {
+    groups.emplace_back();
+    group = std::prev(groups.end());
+    group->comm_id = comm_id;
+  }
+  for (size_t i = 0; i < names.size(); ++i) {
+    group->id_arr.push_back(id);
+    group->item_name.push_back(names[i]);
+    group->item_addr.push_back(addresses[i]);
+    group->item_size.push_back(sizes[i]);
+    group->item_data_ptr_vec.push_back(values[i]);
+    group->conversions.push_back(
+      detail::RegisterConversion::resolve(dxl_info_, comm_id, id, names[i]));
+  }
+  return DxlError::OK;
 }
 
 DxlError Dynamixel::SetDxlReadItems(
@@ -418,62 +568,12 @@ DxlError Dynamixel::SetDxlReadItems(
     return DxlError::SET_READ_ITEM_FAIL;
   }
 
-  // Process items and get their addresses and sizes
-  std::vector<uint8_t> item_ids;
-  std::vector<uint16_t> item_addrs;
-  std::vector<uint8_t> item_sizes;
-  for (auto it_name : item_names) {
-    uint16_t ITEM_ADDR;
-    uint8_t ITEM_SIZE;
-    if (dxl_info_.GetDxlControlItem(comm_id, id, it_name, ITEM_ADDR, ITEM_SIZE) == false) {
-      fprintf(
-        stderr, "[comm_id:%03d][ID:%03d] Cannot find control item in model file : %s\n", comm_id,
-        id,
-        it_name.c_str());
-      return DxlError::CANNOT_FIND_CONTROL_ITEM;
-    }
-    item_ids.push_back(id);
-    item_addrs.push_back(ITEM_ADDR);
-    item_sizes.push_back(ITEM_SIZE);
-  }
-
-  // Check if there's already an entry with this comm_id
-  for (auto & existing_item : read_data_list_) {
-    if (existing_item.comm_id == comm_id) {
-      // Found existing entry, append new items
-      existing_item.id_arr.insert(existing_item.id_arr.end(), item_ids.begin(), item_ids.end());
-      existing_item.item_name.insert(
-        existing_item.item_name.end(), item_names.begin(),
-        item_names.end());
-      existing_item.item_addr.insert(
-        existing_item.item_addr.end(), item_addrs.begin(),
-        item_addrs.end());
-      existing_item.item_size.insert(
-        existing_item.item_size.end(), item_sizes.begin(),
-        item_sizes.end());
-      existing_item.item_data_ptr_vec.insert(
-        existing_item.item_data_ptr_vec.end(),
-        data_vec_ptr.begin(), data_vec_ptr.end());
-      return DxlError::OK;
-    }
-  }
-
-  // No existing entry found, create new one
-  RWItemList read_item;
-  read_item.comm_id = comm_id;
-  read_item.id_arr = std::move(item_ids);
-  read_item.item_name = std::move(item_names);
-  read_item.item_addr = std::move(item_addrs);
-  read_item.item_size = std::move(item_sizes);
-  read_item.item_data_ptr_vec = std::move(data_vec_ptr);
-
-  read_data_list_.push_back(read_item);
-
-  return DxlError::OK;
+  return AppendGroupItems(read_data_list_, comm_id, id, item_names, data_vec_ptr);
 }
 
 DxlError Dynamixel::SetMultiDxlRead()
 {
+  bus_protocol_.read_verified = false;
   read_type_ = checkReadType();
 
   fprintf(stderr, "Dynamixel Read Type : %s\n", read_type_ ? "bulk read" : "sync read");
@@ -528,59 +628,15 @@ DxlError Dynamixel::SetDxlWriteItems(
     return DxlError::SET_WRITE_ITEM_FAIL;
   }
 
-  std::vector<uint8_t> item_ids;
-  std::vector<uint16_t> item_addrs;
-  std::vector<uint8_t> item_sizes;
-  for (auto it_name : item_names) {
-    uint16_t ITEM_ADDR;
-    uint8_t ITEM_SIZE;
-    if (dxl_info_.GetDxlControlItem(comm_id, id, it_name, ITEM_ADDR, ITEM_SIZE) == false) {
-      fprintf(
-        stderr, "[comm_id:%03d][ID:%03d] Cannot find control item in model file : %s\n", comm_id,
-        id,
-        it_name.c_str());
-      return DxlError::CANNOT_FIND_CONTROL_ITEM;
-    }
-    item_ids.push_back(id);
-    item_addrs.push_back(ITEM_ADDR);
-    item_sizes.push_back(ITEM_SIZE);
-  }
-
-  for (auto & existing_item : write_data_list_) {
-    if (existing_item.comm_id == comm_id) {
-      existing_item.id_arr.insert(existing_item.id_arr.end(), item_ids.begin(), item_ids.end());
-      existing_item.item_name.insert(
-        existing_item.item_name.end(), item_names.begin(),
-        item_names.end());
-      existing_item.item_addr.insert(
-        existing_item.item_addr.end(), item_addrs.begin(),
-        item_addrs.end());
-      existing_item.item_size.insert(
-        existing_item.item_size.end(), item_sizes.begin(),
-        item_sizes.end());
-      existing_item.item_data_ptr_vec.insert(
-        existing_item.item_data_ptr_vec.end(),
-        data_vec_ptr.begin(), data_vec_ptr.end());
-      return DxlError::OK;
-    }
-  }
-
-  // No existing entry found, create new one
-  RWItemList write_item;
-  write_item.comm_id = comm_id;
-  write_item.id_arr = std::move(item_ids);
-  write_item.item_name = std::move(item_names);
-  write_item.item_addr = std::move(item_addrs);
-  write_item.item_size = std::move(item_sizes);
-  write_item.item_data_ptr_vec = std::move(data_vec_ptr);
-
-  write_data_list_.push_back(write_item);
-
-  return DxlError::OK;
+  return AppendGroupItems(write_data_list_, comm_id, id, item_names, data_vec_ptr);
 }
 
 DxlError Dynamixel::SetMultiDxlWrite()
 {
+  if (!byte_outputs_.empty() && (!write_data_list_.empty() || OptimizedSyncReadConfigured())) {
+    fprintf(stderr, "On-change byte outputs require a separate, non-pipelined sensor port.\n");
+    return DxlError::SET_WRITE_ITEM_FAIL;
+  }
   write_type_ = checkWriteType();
 
   fprintf(stderr, "Dynamixel Write Type : %s\n", write_type_ ? "bulk write" : "sync write");
@@ -619,24 +675,49 @@ DxlError Dynamixel::SetMultiDxlWrite()
 
 DxlError Dynamixel::DynamixelEnable(const std::vector<std::pair<uint8_t, uint8_t>> & comm_id_id_arr)
 {
-  for (auto p : comm_id_id_arr) {
-    uint8_t comm_id = p.first;
-    uint8_t id = p.second;
-    if (dxl_info_.CheckDxlControlItem(comm_id, id, "Torque Enable") == false) {
+  for (const auto & device : comm_id_id_arr) {
+    const auto comm_id = device.first;
+    const auto id = device.second;
+    uint16_t addr = 0;
+    uint8_t size = 0;
+    if (!dxl_info_.GetDxlControlItem(comm_id, id, "Torque Enable", addr, size)) {
       continue;
     }
-    if (torque_state_[{comm_id, id}] == TORQUE_OFF) {
-      if (WriteItem(comm_id, id, "Torque Enable", TORQUE_ON) < 0) {
+    if (torque_state_[device] == TORQUE_OFF) {
+      if (WriteItem(comm_id, id, addr, size, TORQUE_ON) != DxlError::OK) {
         fprintf(
           stderr, "[comm_id:%03d][ID:%03d] Cannot write \"Torque On\" command!\n", comm_id,
           id);
         return DxlError::ITEM_WRITE_FAIL;
       }
-      torque_state_[{comm_id, id}] = TORQUE_ON;
+      torque_state_[device] = TORQUE_ON;
       fprintf(stderr, "[comm_id:%03d][ID:%03d] Torque ON\n", comm_id, id);
     }
   }
   return DxlError::OK;
+}
+
+bool Dynamixel::DisableTorqueAndVerify(const std::vector<std::pair<uint8_t, uint8_t>> & devices)
+{
+  // A lost Torque ON acknowledgement can leave the cache at OFF.
+  for (const auto & [comm_id, id] : devices) {
+    if (dxl_info_.CheckDxlControlItem(comm_id, id, "Torque Enable")) {
+      WriteItem(comm_id, id, "Torque Enable", TORQUE_OFF);
+    }
+  }
+  bool confirmed = true;
+  for (const auto & device : devices) {
+    const auto & [comm_id, id] = device;
+    if (!dxl_info_.CheckDxlControlItem(comm_id, id, "Torque Enable")) {continue;}
+    uint32_t enabled = TORQUE_ON;
+    if (ReadItem(comm_id, id, "Torque Enable", enabled) != DxlError::OK || enabled != TORQUE_OFF) {
+      fprintf(stderr, "[comm_id:%03d][ID:%03d] Cannot confirm Torque OFF\n", comm_id, id);
+      confirmed = false;
+    } else {
+      torque_state_[device] = TORQUE_OFF;
+    }
+  }
+  return confirmed;
 }
 
 DxlError Dynamixel::DynamixelDisable(
@@ -664,26 +745,6 @@ DxlError Dynamixel::DynamixelDisable(
   }
   return result;
 }
-
-// DxlError Dynamixel::SetOperatingMode(uint8_t dxl_id, uint8_t dynamixel_mode)
-// {
-//   if (WriteItem(dxl_id, "Operating Mode", dynamixel_mode) == false) {
-//     return DxlError::ITEM_WRITE_FAIL;
-//   }
-
-//   fprintf(stderr, "[ID:%03d] Succeeded to set operating mode(", dxl_id);
-//   if (dynamixel_mode == DXL_POSITION_CTRL_MODE) {
-//     fprintf(stderr, "Position Control Mode)\n");
-//   } else if (dynamixel_mode == DXL_CURRENT_CTRL_MODE) {
-//     fprintf(stderr, "Current Control Mode)\n");
-//   } else if (dynamixel_mode == DXL_VELOCITY_CTRL_MODE) {
-//     fprintf(stderr, "Velocity Control Mode)\n");
-//   } else {
-//     fprintf(stderr, "Not Defined Control Mode)\n");
-//   }
-
-//   return DxlError::OK;
-// }
 
 DxlError Dynamixel::WriteItem(uint8_t comm_id, uint8_t id, std::string item_name, uint32_t data)
 {
@@ -751,71 +812,6 @@ DxlError Dynamixel::WriteItem(
   return DxlError::ITEM_WRITE_FAIL;
 }
 
-DxlError Dynamixel::InsertWriteItemBuf(uint8_t id, std::string item_name, uint32_t data)
-{
-  RWItemBufInfo item;
-
-  item.comm_id = id;
-  item.id = id;
-  item.control_item.item_name = item_name;
-  item.data = data;
-
-  if (dxl_info_.GetDxlControlItem(
-      id, id, item_name, item.control_item.address,
-      item.control_item.size) == false)
-  {
-    fprintf(stderr, "Cannot find control item in model file.\n");
-    return DxlError::CANNOT_FIND_CONTROL_ITEM;
-  }
-
-  write_item_buf_.push_back(item);
-  return DxlError::OK;
-}
-
-DxlError Dynamixel::WriteItemBuf()
-{
-  for (auto it_write_item : write_item_buf_) {
-    // set torque state variable (ON or OFF)
-    if (strcmp(it_write_item.control_item.item_name.c_str(), "Torque Enable") == 0) {
-      if (WriteItem(
-          it_write_item.comm_id, it_write_item.id, it_write_item.control_item.address,
-          it_write_item.control_item.size, it_write_item.data) < 0)
-      {
-        return DxlError::ITEM_WRITE_FAIL;
-      }
-
-      torque_state_[{it_write_item.comm_id, it_write_item.id}] = it_write_item.data;
-      fprintf(
-        stderr, "[comm_id:%03d][ID:%03d] Set Torque %s\n", it_write_item.comm_id, it_write_item.id,
-        torque_state_[{it_write_item.comm_id, it_write_item.id}] ? "ON" : "OFF");
-    } else {
-      if ((dxl_info_.CheckDxlControlItem(
-          it_write_item.comm_id, it_write_item.id,
-          "Torque Enable")) &&
-        torque_state_[{it_write_item.comm_id, it_write_item.id}] == TORQUE_ON)
-      {
-        if (WriteItem(it_write_item.comm_id, it_write_item.id, "Torque Enable", TORQUE_OFF) < 0) {
-          fprintf(
-            stderr,
-            "[comm_id:%03d][ID:%03d] Cannot write \"Torque Off\" command! Cannot write a Item.\n",
-            it_write_item.comm_id, it_write_item.id);
-          return DxlError::ITEM_WRITE_FAIL;
-        }
-        torque_state_[{it_write_item.comm_id, it_write_item.id}] = TORQUE_OFF;
-      }
-
-      if (WriteItem(
-          it_write_item.comm_id, it_write_item.id, it_write_item.control_item.address,
-          it_write_item.control_item.size, it_write_item.data) < 0)
-      {
-        return DxlError::ITEM_WRITE_FAIL;
-      }
-    }
-  }
-  write_item_buf_.clear();
-  return DxlError::OK;
-}
-
 DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name, uint32_t & data)
 {
   uint16_t ITEM_ADDR;
@@ -833,19 +829,19 @@ DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name,
     uint8_t dxl_error = 0;
 
     if (ITEM_SIZE == 1) {
-      uint8_t read_data;
+      uint8_t read_data = 0;
       dxl_comm_result = packet_handler_->read1ByteTxRx(
         port_handler_, comm_id, ITEM_ADDR,
         &read_data, &dxl_error);
       data = read_data;
     } else if (ITEM_SIZE == 2) {
-      uint16_t read_data;
+      uint16_t read_data = 0;
       dxl_comm_result = packet_handler_->read2ByteTxRx(
         port_handler_, comm_id, ITEM_ADDR,
         &read_data, &dxl_error);
       data = read_data;
     } else if (ITEM_SIZE == 4) {
-      uint32_t read_data;
+      uint32_t read_data = 0;
       dxl_comm_result = packet_handler_->read4ByteTxRx(
         port_handler_, comm_id, ITEM_ADDR,
         &read_data, &dxl_error);
@@ -894,103 +890,6 @@ DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name,
   return DxlError::ITEM_READ_FAIL;
 }
 
-
-DxlError Dynamixel::InsertReadItemBuf(uint8_t id, std::string item_name)
-{
-  RWItemBufInfo item;
-
-  uint8_t comm_id = id;
-  item.comm_id = comm_id;
-  item.id = id;
-  item.control_item.item_name = item_name;
-  item.read_flag = false;
-
-  if (dxl_info_.GetDxlControlItem(
-      comm_id, id, item_name, item.control_item.address,
-      item.control_item.size) == false)
-  {
-    fprintf(stderr, "Cannot find control item in model file.\n");
-    return DxlError::CANNOT_FIND_CONTROL_ITEM;
-  }
-
-  read_item_buf_.push_back(item);
-  return DxlError::OK;
-}
-
-DxlError Dynamixel::ReadItemBuf()
-{
-  for (auto it_read_item = read_item_buf_.begin(); it_read_item < read_item_buf_.end();
-    it_read_item++)
-  {
-    if (it_read_item->read_flag == false) {
-      uint8_t id = it_read_item->id;
-      uint16_t addr = it_read_item->control_item.address;
-      uint16_t size = it_read_item->control_item.size;
-
-      int dxl_comm_result = COMM_TX_FAIL;
-      uint8_t dxl_error = 0;
-
-      if (size == 1) {
-        uint8_t read_data;
-        dxl_comm_result = packet_handler_->read1ByteTxRx(
-          port_handler_, id, addr,
-          &read_data, &dxl_error);
-        it_read_item->data = read_data;
-      } else if (size == 2) {
-        uint16_t read_data;
-        dxl_comm_result = packet_handler_->read2ByteTxRx(
-          port_handler_, id, addr,
-          &read_data, &dxl_error);
-        it_read_item->data = read_data;
-      } else if (size == 4) {
-        uint32_t read_data;
-        dxl_comm_result = packet_handler_->read4ByteTxRx(
-          port_handler_, id, addr,
-          &read_data, &dxl_error);
-        it_read_item->data = read_data;
-      }
-
-      if (dxl_comm_result != COMM_SUCCESS) {
-        fprintf(
-          stderr, "[ID:%03d] COMM_ERROR : %s\n",
-          id,
-          packet_handler_->getTxRxResult(dxl_comm_result));
-        return DxlError::ITEM_READ_FAIL;
-      } else if (dxl_error != 0) {
-        fprintf(
-          stderr, "[ID:%03d] RX_PACKET_ERROR : %s\n",
-          id,
-          packet_handler_->getRxPacketError(dxl_error));
-        return DxlError::ITEM_READ_FAIL;
-      } else {
-        it_read_item->read_flag = true;
-      }
-    }
-  }
-  return DxlError::OK;
-}
-
-bool Dynamixel::CheckReadItemBuf(uint8_t id, std::string item_name)
-{
-  for (auto it_read_item_buf : read_item_buf_) {
-    if (it_read_item_buf.id == id && it_read_item_buf.control_item.item_name == item_name) {
-      return it_read_item_buf.read_flag;
-    }
-  }
-  return false;
-}
-uint32_t Dynamixel::GetReadItemDataBuf(uint8_t id, std::string item_name)
-{
-  for (size_t i = 0; i < read_item_buf_.size(); i++) {
-    if (read_item_buf_.at(i).id == id && read_item_buf_.at(i).control_item.item_name == item_name) {
-      uint32_t res = read_item_buf_.at(i).data;
-      read_item_buf_.erase(read_item_buf_.begin() + static_cast<int64_t>(i));
-      return res;
-    }
-  }
-  return 0;
-}
-
 std::string Dynamixel::DxlErrorToString(DxlError error_num)
 {
   switch (error_num) {
@@ -1028,6 +927,8 @@ std::string Dynamixel::DxlErrorToString(DxlError error_num)
       return "SET_WRITE_ITEM_FAIL";
     case DXL_HARDWARE_ERROR:
       return "DXL_HARDWARE_ERROR";
+    case OPTIMIZED_NO_TRANSFER:
+      return "OPTIMIZED_NO_TRANSFER";
     case DXL_REBOOT_FAIL:
       return "DXL_REBOOT_FAIL";
     default:
@@ -1037,21 +938,99 @@ std::string Dynamixel::DxlErrorToString(DxlError error_num)
 
 DxlError Dynamixel::ReadMultiDxlData(double period_ms)
 {
+  read_sdk_result_ = {};
+  optimized_sync_read_rx_attempted_ = false;
+  optimized_sync_read_rx_received_ = false;
+  read_received_ = false;
+
   if (read_data_list_.empty()) {
     return DxlError::OK;
   }
 
-  if (read_type_ == SYNC) {
-    return GetDxlValueFromSyncRead(period_ms);
-  } else {
-    return GetDxlValueFromBulkRead(period_ms);
+  // Capture the protocol before a failed read can trigger fallback.
+  const bool optimized = read_type_ == SYNC && use_optimized_sync_read_protocol_ &&
+    group_optimized_sync_read_;
+  const auto result = read_type_ == SYNC ?
+    GetDxlValueFromSyncRead(period_ms) : GetDxlValueFromBulkRead(period_ms);
+  read_received_ = result == DxlError::OK && (!optimized || optimized_sync_read_rx_received_);
+  bus_protocol_.read_verified |= read_received_;
+  if (optimized && !optimized_read_only_ && optimized_sync_read_rx_attempted_) {
+    if (read_received_) {
+      optimized_port_recovery_.success();
+    } else if (read_sdk_result_.valid && read_sdk_result_.result != COMM_SUCCESS) {
+      optimized_port_recovery_.failure(diagnostics::HoldCause::Rx, read_sdk_result_.result);
+    }
   }
+  return result;
+}
+
+DxlError Dynamixel::AddByteOutput(
+  uint8_t id, const std::string & name, std::shared_ptr<double> command)
+{
+  uint16_t address;
+  uint8_t size;
+  if (!command || !dxl_info_.GetDxlControlItem(id, id, name, address, size) || size != 1 ||
+    std::any_of(byte_outputs_.begin(), byte_outputs_.end(), [&](const ByteOutput & item) {
+      return item.id == id && item.address == address;
+    }))
+  {
+    return DxlError::SET_WRITE_ITEM_FAIL;
+  }
+  byte_outputs_.push_back({id, address, std::move(command)});
+  return DxlError::OK;
+}
+
+void Dynamixel::ResetByteOutputs()
+{
+  for (auto & item : byte_outputs_) {
+    *item.command = std::numeric_limits<double>::quiet_NaN();
+    item.last_acknowledged = -1;
+    item.retry_after = {};
+  }
+  next_byte_output_ = 0;
+}
+
+DxlError Dynamixel::writeChangedByte()
+{
+  const auto now = std::chrono::steady_clock::now();
+  for (size_t n = 0; n < byte_outputs_.size(); ++n) {
+    auto & item = byte_outputs_[next_byte_output_];
+    next_byte_output_ = (next_byte_output_ + 1) % byte_outputs_.size();
+    const double requested = *item.command;
+    // NaN means the controller has not sent a command yet.
+    if (!(requested >= 0 && requested <= 255) || std::trunc(requested) != requested ||
+      requested == item.last_acknowledged || now < item.retry_after)
+    {
+      continue;
+    }
+    uint8_t error = 0;
+    const auto value = static_cast<uint8_t>(requested);
+    const int result = packet_handler_->write1ByteTxRx(port_handler_, item.id, item.address,
+        value, &error);
+    write_sdk_result_ = {true, result};
+    if (result != COMM_SUCCESS || error != 0) {
+      item.retry_after = now + std::chrono::milliseconds(500);
+      fprintf(stderr, "[GPIO id:%u addr:%u] write failed: SDK %d, device error %u\n",
+        static_cast<unsigned>(item.id), static_cast<unsigned>(item.address), result,
+        static_cast<unsigned>(error));
+      return DxlError::ITEM_WRITE_FAIL;
+    }
+    item.last_acknowledged = value;
+    return DxlError::OK;  // At most one unicast transaction per sensor write cycle.
+  }
+  return DxlError::OK;
 }
 
 DxlError Dynamixel::WriteMultiDxlData()
 {
+  write_sdk_result_ = {};
   if (write_data_list_.empty()) {
-    return DxlError::OK;
+    if (sensor_dummy_byte_) {
+      if (!OptimizedSyncReadConfigured()) {return DxlError::SYNC_WRITE_FAIL;}
+      if (optimized_sync_read_rx_pending_) {return DxlError::OPTIMIZED_NO_TRANSFER;}
+      return SetDxlValueToOptimizedSyncReadWrite();
+    }
+    return byte_outputs_.empty() ? DxlError::OK : writeChangedByte();
   }
 
   if (write_type_ == SYNC) {
@@ -1059,6 +1038,64 @@ DxlError Dynamixel::WriteMultiDxlData()
   } else {
     return SetDxlValueToBulkWrite();
   }
+}
+
+uint8_t Dynamixel::GetFirmwareVersion(uint8_t comm_id, uint8_t id) const noexcept
+{
+  const auto * device = dxl_info_.FindDevice({comm_id, id});
+  return device ? device->firmware_version : 0;
+}
+
+diagnostics::BusProtocol Dynamixel::GetBusProtocol() const noexcept
+{
+  using diagnostics::GroupRead;
+  using diagnostics::GroupWrite;
+  auto protocol = bus_protocol_;
+  if (!read_data_list_.empty()) {
+    if (read_type_ == SYNC) {
+      if (OptimizedSyncReadConfigured()) {
+        protocol.read = GroupRead::OptimizedSyncRead;
+      } else if (use_fast_read_protocol_ && group_fast_sync_read_) {
+        protocol.read = GroupRead::FastSyncRead;
+      } else if (group_sync_read_) {
+        protocol.read = GroupRead::SyncRead;
+      }
+    } else if (use_fast_read_protocol_ && group_fast_bulk_read_) {
+      protocol.read = GroupRead::FastBulkRead;
+    } else if (group_bulk_read_) {
+      protocol.read = GroupRead::BulkRead;
+    }
+  }
+  if (sensor_dummy_byte_ && OptimizedSyncReadConfigured()) {
+    protocol.write = GroupWrite::ReadAfterWrite;
+  } else if (!write_data_list_.empty()) {
+    if (write_type_ == SYNC) {
+      if (OptimizedSyncReadConfigured()) {
+        protocol.write = GroupWrite::ReadAfterWrite;
+      } else if (group_sync_write_) {
+        protocol.write = GroupWrite::SyncWrite;
+      }
+    } else if (group_bulk_write_) {
+      protocol.write = GroupWrite::BulkWrite;
+    }
+  }
+  return protocol;
+}
+
+void Dynamixel::recordReadFallback(
+  diagnostics::GroupRead from, diagnostics::FallbackReason reason) noexcept
+{
+  bus_protocol_.read_verified = false;
+  bus_protocol_.fallback_from = from;
+  bus_protocol_.fallback_reason = reason;
+}
+
+void Dynamixel::SetOptimizedSyncReadTiming(
+  uint32_t return_delay_usec,
+  int32_t timeout_margin_usec,
+  uint32_t rx_timeout_usec, uint32_t transport_usec)
+{
+  optimized_timing_ = {return_delay_usec, timeout_margin_usec, rx_timeout_usec, transport_usec};
 }
 
 bool Dynamixel::checkReadType()
@@ -1070,7 +1107,6 @@ bool Dynamixel::checkReadType()
   }
 
   for (size_t dxl_index = 1; dxl_index < read_data_list_.size(); dxl_index++) {
-    // Check if Indirect Data Read address and size are different
     uint16_t indirect_addr[2];  // [i-1], [i]
     uint8_t indirect_size[2];   // [i-1], [i]
 
@@ -1118,7 +1154,6 @@ bool Dynamixel::checkWriteType()
   }
 
   for (size_t dxl_index = 1; dxl_index < write_data_list_.size(); dxl_index++) {
-    // Check if Indirect Data Write address and size are different
     uint16_t indirect_addr[2];  // [i-1], [i]
     uint8_t indirect_size[2];   // [i-1], [i]
 
@@ -1260,6 +1295,221 @@ DxlError Dynamixel::SetFastSyncReadHandler(std::vector<uint8_t> id_arr)
   return DxlError::OK;
 }
 
+bool Dynamixel::CanUseOptimizedSyncRead(const std::vector<uint8_t> & id_arr) const
+{
+  if (optimized_read_only_ || sensor_dummy_byte_) {
+    if (read_type_ != SYNC || !write_data_list_.empty() || id_arr.empty() ||
+      read_data_list_.size() != id_arr.size())
+    {
+      return false;
+    }
+    const auto first = indirect_info_read_.find(id_arr.front());
+    if (first == indirect_info_read_.end() || !first->second.size) {return false;}
+    const auto same_layout = [&](uint8_t id) {
+        const auto it = indirect_info_read_.find(id);
+        return it != indirect_info_read_.end() && it->second.size == first->second.size &&
+               it->second.indirect_data_addr == first->second.indirect_data_addr;
+      };
+    return std::all_of(id_arr.begin(), id_arr.end(), same_layout);
+  }
+  if (read_type_ != SYNC || write_type_ != SYNC) {
+    return false;
+  }
+  if (read_data_list_.empty() || write_data_list_.empty() || id_arr.empty()) {
+    return false;
+  }
+  if (read_data_list_.size() != id_arr.size() || write_data_list_.size() != id_arr.size()) {
+    return false;
+  }
+
+  for (auto id : id_arr) {
+    auto read_it = indirect_info_read_.find(id);
+    auto write_it = indirect_info_write_.find(id);
+    if (read_it == indirect_info_read_.end() || write_it == indirect_info_write_.end()) {
+      return false;
+    }
+    if (read_it->second.size == 0 || write_it->second.size == 0) {
+      return false;
+    }
+  }
+
+  for (const auto & read_item : read_data_list_) {
+    if (std::find(id_arr.begin(), id_arr.end(), read_item.comm_id) == id_arr.end()) {
+      return false;
+    }
+  }
+  for (const auto & write_item : write_data_list_) {
+    if (std::find(id_arr.begin(), id_arr.end(), write_item.comm_id) == id_arr.end()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void Dynamixel::DisableOptimizedSyncRead(diagnostics::FallbackReason reason)
+{
+  recordReadFallback(diagnostics::GroupRead::OptimizedSyncRead, reason);
+  use_optimized_sync_read_protocol_ = false;
+  optimized_sync_read_rx_pending_ = false;
+  optimized_sync_read_permanent_ = false;
+  group_optimized_sync_read_.reset();
+  if (port_handler_) {
+    port_handler_->clearPort();
+  }
+}
+
+void Dynamixel::UpdateOptimizedSyncReadTiming(size_t id_count, TransferSize bytes_per_id)
+{
+  const int effective_baudrate = baudrate_bps_ > 0 ? baudrate_bps_ : 57600;
+  const double usec_per_byte = 10.0 * 1000000.0 / static_cast<double>(effective_baudrate);
+  optimized_sync_read_id_count_ = std::max<size_t>(1, id_count);
+
+  const size_t rx_packet_bytes = 8 + id_count * (static_cast<size_t>(bytes_per_id.read) + 4);
+  const size_t tx_packet_bytes = optimized_read_only_ ? 11 : 13 + id_count * bytes_per_id.write;
+  optimized_sync_read_rx_wire_usec_ = static_cast<double>(rx_packet_bytes) * usec_per_byte;
+  optimized_sync_read_tx_wire_usec_ = static_cast<double>(tx_packet_bytes) * usec_per_byte;
+
+  optimized_sync_read_return_delay_usec_ = optimized_timing_.return_delay_usec > 0 ?
+    optimized_timing_.return_delay_usec : 0;
+  optimized_sync_read_rx_timeout_ms_ =
+    static_cast<double>(optimized_timing_.rx_timeout_usec) / 1000.0;
+
+  fprintf(
+    stderr,
+    "OptimizedSyncRead timing: baud=%d bps, ids=%zu, tx=%zu bytes(%.1f us), "
+    "rx=%zu bytes(%.1f us), tRD=%u us%s, rx_timeout=%.3f ms, margin=%d us, "
+    "rx_timeout_fixed=%u us\n",
+    effective_baudrate, id_count, tx_packet_bytes, optimized_sync_read_tx_wire_usec_,
+    rx_packet_bytes, optimized_sync_read_rx_wire_usec_, optimized_sync_read_return_delay_usec_,
+    optimized_timing_.return_delay_usec > 0 ? " fixed" : " dynamic bootstrap",
+    optimized_sync_read_rx_timeout_ms_, optimized_timing_.timeout_margin_usec,
+    optimized_timing_.rx_timeout_usec);
+}
+
+void Dynamixel::UpdateOptimizedSyncReadCycleTiming(
+  double rx_to_rx_usec,
+  double rx_to_tx_usec)
+{
+  if (optimized_timing_.return_delay_usec > 0) {
+    optimized_sync_read_return_delay_usec_ = optimized_timing_.return_delay_usec;
+  } else {
+    // The measured transport time includes both wire times and excludes the requested delay.
+    const double transport_usec = transportEstimate();
+    const double target_effective_delay_usec =
+      rx_to_rx_usec - rx_to_tx_usec - transport_usec +
+      static_cast<double>(optimized_timing_.timeout_margin_usec);
+    optimized_sync_read_return_delay_usec_ =
+      static_cast<uint32_t>(std::max(0.0, target_effective_delay_usec));
+  }
+
+  // Keep the receive timeout independent of the return delay.
+  optimized_sync_read_rx_timeout_ms_ =
+    static_cast<double>(optimized_timing_.rx_timeout_usec) / 1000.0;
+}
+
+void Dynamixel::SetOptimizedSyncReadCycleReference(
+  double rx_to_rx_usec,
+  std::chrono::steady_clock::time_point last_rx_start_time)
+{
+  optimized_sync_read_rx_to_rx_usec_ = rx_to_rx_usec;
+  optimized_sync_read_last_rx_start_time_ = last_rx_start_time;
+  optimized_sync_read_cycle_reference_valid_ = rx_to_rx_usec > 0.0;
+}
+
+DxlError Dynamixel::SetOptimizedSyncReadHandler(std::vector<uint8_t> id_arr)
+{
+  if (!CanUseOptimizedSyncRead(id_arr)) {
+    return DxlError::SET_SYNC_READ_FAIL;
+  }
+
+  uint8_t first_id = id_arr.at(0);
+  uint16_t read_addr = indirect_info_read_[first_id].indirect_data_addr;
+  uint16_t read_size = indirect_info_read_[first_id].size;
+  uint16_t write_addr = 0;
+  uint16_t write_size = 0;
+  if (sensor_dummy_byte_) {
+    uint8_t model_size = 0;
+    if (id_arr.size() != 1 ||
+      !dxl_info_.GetDxlControlItem(first_id, first_id, "Model Number", write_addr, model_size) ||
+      write_addr != 0 || model_size != 2)
+    {
+      return DxlError::SET_SYNC_WRITE_FAIL;
+    }
+    // Read After Write skips the read-only low byte of Model Number.
+    write_size = 1;
+  } else if (!optimized_read_only_) {
+    const auto & layout = indirect_info_write_.at(first_id);
+    write_addr = layout.indirect_data_addr;
+    write_size = layout.size;
+  }
+  UpdateOptimizedSyncReadTiming(id_arr.size(), {read_size, write_size});
+  auto * bridge = dynamic_cast<dynamixel::PortHandlerDynamixelHubBridge *>(port_handler_);
+  timestamp_bridge_ = !optimized_read_only_ && (timing_diagnostics_ ||
+    (!optimized_timing_.transport_usec && !optimized_timing_.return_delay_usec)) &&
+    bridge && bridge->enableRxTimestamps() ?
+    bridge : nullptr;
+  transport_count_ = 0;
+  learned_transport_usec_ = 0;
+
+  group_optimized_sync_read_ = std::make_unique<dynamixel::GroupOptimizedSyncRead>(
+    port_handler_, packet_handler_);
+
+  int dxl_comm_result = group_optimized_sync_read_->configureRead(
+    id_arr.data(), static_cast<uint16_t>(id_arr.size()), read_addr, read_size);
+  if (dxl_comm_result != COMM_SUCCESS) {
+    fprintf(
+      stderr, "OptimizedSyncRead configureRead failed: %s\n",
+      packet_handler_->getTxRxResult(dxl_comm_result));
+    DisableOptimizedSyncRead(diagnostics::FallbackReason::SetupFailed);
+    return DxlError::SET_SYNC_READ_FAIL;
+  }
+
+  if (!optimized_read_only_) {
+    dxl_comm_result = group_optimized_sync_read_->configureWrite(
+      id_arr.data(), static_cast<uint16_t>(id_arr.size()), write_addr, write_size);
+    if (dxl_comm_result != COMM_SUCCESS) {
+      fprintf(
+        stderr, "OptimizedSyncRead configureWrite failed: %s\n",
+        packet_handler_->getTxRxResult(dxl_comm_result));
+      DisableOptimizedSyncRead(diagnostics::FallbackReason::SetupFailed);
+      return DxlError::SET_SYNC_WRITE_FAIL;
+    }
+    if (sensor_dummy_byte_) {
+      // The SDK copies this fixed payload and reuses it across requests and retries.
+      uint8_t dummy = 0;
+      if (!group_optimized_sync_read_->addParam(first_id, &dummy)) {
+        DisableOptimizedSyncRead(diagnostics::FallbackReason::SetupFailed);
+        return DxlError::SET_SYNC_WRITE_FAIL;
+      }
+    }
+  }
+
+  if (response_evidence_enabled_) {
+    ++response_evidence_.generation;
+    response_evidence_.sequence = 0;
+    response_evidence_.id_count = id_arr.size() <= 32 ? id_arr.size() : 0;
+    response_evidence_.data_length = read_size;
+    if (response_evidence_.id_count) {
+      std::copy(id_arr.begin(), id_arr.end(), response_evidence_.ids.begin());
+    }
+    rx_failure_capture_ = {};
+    rx_failure_capture_.port = port_handler_;
+  }
+  optimized_port_recovery_.resetEpoch();
+  optimized_sync_read_fail_count_ = 0;
+  optimized_sync_read_rx_pending_ = false;
+  optimized_sync_read_permanent_ = false;
+  use_optimized_sync_read_protocol_ = true;
+  bus_protocol_ = {};
+
+  fprintf(
+    stderr,
+    "OptimizedSyncRead handler set up successfully. read addr %d size %d, "
+    "write addr %d size %d, tRD %u us\n",
+    read_addr, read_size, write_addr, write_size, optimized_sync_read_return_delay_usec_);
+  return DxlError::OK;
+}
+
 DxlError Dynamixel::SetSyncReadHandler(std::vector<uint8_t> id_arr)
 {
   if (id_arr.size() == 0) {
@@ -1267,23 +1517,31 @@ DxlError Dynamixel::SetSyncReadHandler(std::vector<uint8_t> id_arr)
     return DxlError::OK;
   }
 
-  // Try to set up fast sync read first
   if (use_fast_read_protocol_) {
     DxlError fast_result = SetFastSyncReadHandler(id_arr);
     if (fast_result == DxlError::OK) {
+      if ((optimized_read_only_ || sensor_dummy_byte_) && use_optimized_sync_read_protocol_) {
+        if (SetOptimizedSyncReadHandler(id_arr) == DxlError::OK) {
+          fprintf(stderr, "Optimized sensor %s selected for %zu sensor(s)\n",
+            sensor_dummy_byte_ ? "read-after-write" : "read-only", id_arr.size());
+          return DxlError::OK;
+        }
+        if (sensor_dummy_byte_) {return DxlError::SET_SYNC_READ_FAIL;}
+        fprintf(stderr, "Read-only Optimized setup failed; using FastSyncRead\n");
+      }
       fprintf(stderr, "FastSyncRead handler set up successfully.\n");
       return DxlError::OK;
     } else {
       fprintf(stderr, "FastSyncRead handler failed, falling back to normal SyncRead.\n");
+      recordReadFallback(
+        diagnostics::GroupRead::FastSyncRead, diagnostics::FallbackReason::SetupFailed);
       use_fast_read_protocol_ = false;
     }
   }
-  // Fallback to normal sync read
   uint16_t IN_ADDR = 0;
   uint8_t IN_SIZE = 0;
 
   for (auto it_id : id_arr) {
-    // Get the indirect addr.
     if (dxl_info_.GetDxlControlItem(
         it_id, it_id, "Indirect Data Read", IN_ADDR,
         IN_SIZE) == false)
@@ -1294,7 +1552,6 @@ DxlError Dynamixel::SetSyncReadHandler(std::vector<uint8_t> id_arr)
         "the dxl unincluding indirect address in control table are being used.\n");
       return DxlError::SET_SYNC_READ_FAIL;
     }
-    // Set indirect addr.
     indirect_info_read_[it_id].indirect_data_addr = IN_ADDR;
   }
   fprintf(
@@ -1321,73 +1578,265 @@ DxlError Dynamixel::SetSyncReadHandler(std::vector<uint8_t> id_arr)
   return DxlError::OK;
 }
 
+bool Dynamixel::CanReplayInitialCommand() const
+{
+  if (GetBusProtocol().write != diagnostics::GroupWrite::ReadAfterWrite) {return false;}
+  if (sensor_dummy_byte_) {return write_data_list_.empty();}
+
+  // A lost reply can hide a successful write. Retry only torque-off motor setpoints.
+  for (const auto & group : write_data_list_) {
+    if (group.item_name.empty()) {return false;}
+    for (size_t i = 0; i < group.item_name.size(); ++i) {
+      const auto torque = torque_state_.find({group.comm_id, group.id_arr.at(i)});
+      if (torque == torque_state_.end() || torque->second != TORQUE_OFF) {return false;}
+      const auto & name = group.item_name[i];
+      if (name != "Goal Position" && name != "Goal Velocity" && name != "Goal Current" &&
+        name != "Goal Torque" && name != "Current Offset" &&
+        name != "MIT P Gain" && name != "MIT D Gain")
+      {
+        return false;
+      }
+    }
+  }
+  return !write_data_list_.empty();
+}
+
+bool Dynamixel::OptimizedStartupStatusOk() const
+{
+  if (!group_optimized_sync_read_ || !optimized_sync_read_rx_received_) {return false;}
+  // A valid group reply can contain individual device errors.
+  for (const auto & group : read_data_list_) {
+    uint8_t error = 0;
+    if (!group_optimized_sync_read_->getError(group.comm_id, &error) || error != 0) {
+      fprintf(stderr, "Invalid optimized startup status [ID:%u] [error:0x%02x]\n",
+        static_cast<unsigned>(group.comm_id), static_cast<unsigned>(error));
+      return false;
+    }
+  }
+  return true;
+}
+
+void Dynamixel::ResetOptimizedSyncReadPipeline()
+{
+  optimized_port_recovery_.resetEpoch();
+  if (group_optimized_sync_read_ && optimized_sync_read_rx_pending_) {
+    const double rx_timeout_ms = optimized_sync_read_rx_timeout_ms_ > 0.0 ?
+      optimized_sync_read_rx_timeout_ms_ : 1.0;
+    port_handler_->setPacketTimeout(rx_timeout_ms);
+    group_optimized_sync_read_->rxPacket();
+  }
+
+  optimized_sync_read_rx_pending_ = false;
+  optimized_sync_read_rx_attempted_ = false;
+  optimized_sync_read_rx_received_ = false;
+  optimized_sync_read_tx_time_valid_ = false;
+  optimized_sync_read_cycle_reference_valid_ = false;
+
+  if (port_handler_) {
+    port_handler_->clearPort();
+    port_handler_->is_using_ = false;
+  }
+}
+
+void Dynamixel::ObserveOptimizedTransport()
+{
+  const int64_t arrival_ns = timestamp_bridge_->lastReadTimestampNs();
+  const double elapsed_us = static_cast<double>(arrival_ns - request_realtime_ns_) / 1000.0;
+  const double request_age_us = std::chrono::duration<double, std::micro>(
+    std::chrono::steady_clock::now() - optimized_sync_read_last_tx_time_).count();
+  if (timing_diagnostics_ && elapsed_us >= 0 && elapsed_us <= request_age_us) {
+    response_arrival_ns_ = request_stamp_steady_ns_ + (arrival_ns - request_realtime_ns_);
+  }
+  if (optimized_timing_.transport_usec || optimized_timing_.return_delay_usec) {
+    return;
+  }
+  const double sample = elapsed_us - optimized_sync_read_last_return_delay_usec_;
+  if (sample <= 0 || elapsed_us > request_age_us) {return;}
+
+  transport_samples_[transport_count_++] = sample;
+  if (transport_count_ == transport_samples_.size()) {
+    // Use the 29th of 32 samples to limit the effect of delay spikes.
+    auto p90 = transport_samples_.begin() + 28;
+    std::nth_element(transport_samples_.begin(), p90, transport_samples_.end());
+    learned_transport_usec_ = learned_transport_usec_ > 0 ?
+      learned_transport_usec_ + 0.25 * (*p90 - learned_transport_usec_) : *p90;
+    transport_count_ = 0;
+  }
+}
+
+DxlError Dynamixel::GetDxlValueFromOptimizedSyncRead(double period_ms)
+{
+  if (!group_optimized_sync_read_ || !optimized_sync_read_rx_pending_) {
+    return DxlError::SYNC_READ_FAIL;
+  }
+
+  const double rx_timeout_ms = optimized_sync_read_rx_timeout_ms_ > 0.0 ?
+    optimized_sync_read_rx_timeout_ms_ : period_ms;
+  port_handler_->setPacketTimeout(rx_timeout_ms);
+
+  optimized_sync_read_rx_attempted_ = true;
+  optimized_sync_read_rx_received_ = false;
+  int dxl_comm_result;
+  if (response_evidence_enabled_) {
+    dynamixel::ScopedRxFailureCapture scope(&rx_failure_capture_);
+    dxl_comm_result = group_optimized_sync_read_->rxPacket();
+    const auto & snapshot = rx_failure_capture_.snapshot;
+    if (snapshot.sequence != response_evidence_.sequence) {
+      response_evidence_.sequence = snapshot.sequence;
+      response_evidence_.sdk_result = snapshot.result;
+      response_evidence_.received_bytes = snapshot.received_bytes;
+      response_evidence_.parser_wait_target = snapshot.parser_wait_target;
+      response_evidence_.stored_bytes = snapshot.stored_bytes;
+      response_evidence_.skip_stuffing = snapshot.skip_stuffing;
+      std::copy_n(snapshot.bytes, snapshot.stored_bytes, response_evidence_.bytes.begin());
+    }
+  } else {
+    dxl_comm_result = group_optimized_sync_read_->rxPacket();
+  }
+  read_sdk_result_ = {true, dxl_comm_result};
+  response_arrival_ns_ = 0;
+  if (timestamp_bridge_ && optimized_sync_read_tx_time_valid_ && dxl_comm_result == COMM_SUCCESS) {
+    ObserveOptimizedTransport();
+  }
+  optimized_sync_read_rx_pending_ = false;
+  optimized_sync_read_tx_time_valid_ = false;
+  if (dxl_comm_result != COMM_SUCCESS) {
+    if (port_handler_) {
+      port_handler_->clearPort();
+      port_handler_->is_using_ = false;
+    }
+    fprintf(
+      stderr,
+      "OptimizedSyncRead Rx Fail [Dxl Size : %ld] [Error code : %d] "
+      "[timeout %.3f ms] [opt_return_delay %u us] [sample skipped]\n",
+      read_data_list_.size(), dxl_comm_result, rx_timeout_ms,
+      optimized_sync_read_last_return_delay_usec_);
+    return DxlError::SYNC_READ_FAIL;
+  }
+
+  optimized_sync_read_rx_received_ = true;
+  return DxlError::OK;
+}
+
+DxlError Dynamixel::RequestOptimizedRead()
+{
+  if (!OptimizedSyncReadConfigured() || optimized_sync_read_rx_pending_ ||
+    read_data_list_.empty())
+  {
+    return DxlError::SYNC_READ_FAIL;
+  }
+  const auto size = indirect_info_read_.at(read_data_list_.front().comm_id).size;
+  const int result = packet_handler_->optimizedSyncReadTx(port_handler_, size,
+      read_data_list_.size());
+  if (result != COMM_SUCCESS) {
+    read_sdk_result_ = {true, result};
+    return DxlError::SYNC_READ_FAIL;
+  }
+  optimized_sync_read_rx_pending_ = true;
+  return DxlError::OK;
+}
+
 DxlError Dynamixel::GetDxlValueFromSyncRead(double period_ms)
 {
-  // Try fast sync read for the first 10 attempts after startup/handler setup.
-  // If any of the first 10 attempts succeeds, use fast sync read permanently.
-  // If all 10 attempts fail, permanently fallback to normal sync read.
+  if (optimized_read_only_ && use_optimized_sync_read_protocol_ && group_optimized_sync_read_) {
+    const auto result = RequestOptimizedRead();
+    if (result != DxlError::OK) {return result;}
+  }
+  if (use_optimized_sync_read_protocol_ && group_optimized_sync_read_ &&
+    optimized_sync_read_rx_pending_ &&
+    (optimized_sync_read_permanent_ || optimized_sync_read_fail_count_ < 10))
+  {
+    DxlError comm_result = GetDxlValueFromOptimizedSyncRead(period_ms);
+    if (comm_result == DxlError::OK && optimized_sync_read_rx_received_) {
+      for (const auto & it_read_data : read_data_list_) {
+        uint8_t id = it_read_data.comm_id;
+        uint16_t indirect_addr = indirect_info_read_[id].indirect_data_addr;
+        ProcessReadData(
+          it_read_data, indirect_addr,
+          [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
+            return group_optimized_sync_read_->getData(lambda_id, addr, size);
+          });
+      }
+      optimized_sync_read_permanent_ = true;
+      optimized_sync_read_fail_count_ = 0;
+      return DxlError::OK;
+    } else if (comm_result == DxlError::OK) {
+      return DxlError::OK;
+    } else if (!optimized_sync_read_permanent_) {
+      ++optimized_sync_read_fail_count_;
+      fprintf(
+        stderr,
+        "OptimizedSyncRead Rx failed (attempt %d/10). Skipping fallback read in this "
+        "cycle to keep the control period bounded.\n",
+        optimized_sync_read_fail_count_);
+      if (optimized_sync_read_fail_count_ >= 10) {
+        fprintf(
+          stderr,
+          "OptimizedSyncRead failed 10 times, switching to FastSyncRead/SyncRead path.\n");
+        DisableOptimizedSyncRead(diagnostics::FallbackReason::RxRetryLimit);
+      }
+      return DxlError::SYNC_READ_FAIL;
+    } else {
+      return comm_result;
+    }
+  }
+
+  if (use_optimized_sync_read_protocol_ && group_optimized_sync_read_) {
+    // The next write starts the read. No pending reply means no new sample.
+    if (!optimized_read_only_ && (optimized_port_recovery_.awaitingRecovery() ||
+      optimized_port_recovery_.waitingToRetry()))
+    {
+      return DxlError::OPTIMIZED_NO_TRANSFER;
+    }
+    return DxlError::OK;
+  }
+
   if (use_fast_read_protocol_ && group_fast_sync_read_ &&
     (fast_read_permanent_ || fast_read_fail_count_ < 10))
   {
     DxlError comm_result = ProcessReadCommunication(port_handler_, period_ms, true, true);
     if (comm_result == DxlError::OK) {
-      // Success, process data, and use fast sync read permanently
-      for (auto it_read_data : read_data_list_) {
+      for (const auto & it_read_data : read_data_list_) {
         uint8_t id = it_read_data.comm_id;
         uint16_t indirect_addr = indirect_info_read_[id].indirect_data_addr;
         ProcessReadData(
-          id,
-          indirect_addr,
-          it_read_data.id_arr,
-          indirect_info_read_[id].item_name,
-          indirect_info_read_[id].item_size,
-          it_read_data.item_data_ptr_vec,
+          it_read_data, indirect_addr,
           [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
             return group_fast_sync_read_->getData(lambda_id, addr, size);
           });
       }
-      // Mark as permanently using fast sync read after first success
       fast_read_permanent_ = true;
       return DxlError::OK;
     } else if (!fast_read_permanent_) {
-      // Only increment fail count and fallback if not yet permanent
       ++fast_read_fail_count_;
       fprintf(stderr, "FastSyncRead TxRx failed (attempt %d/10)\n", fast_read_fail_count_);
       if (fast_read_fail_count_ >= 10) {
-        // Permanently switch to normal sync read
         fprintf(
           stderr, "FastSyncRead failed 10 times, switching to normal SyncRead "
           "permanently.\n");
+        recordReadFallback(
+          diagnostics::GroupRead::FastSyncRead, diagnostics::FallbackReason::TxRxRetryLimit);
         use_fast_read_protocol_ = false;
-        // Set up normal sync read handler
         std::vector<uint8_t> id_arr;
-        for (auto it_read_data : read_data_list_) {
+        for (const auto & it_read_data : read_data_list_) {
           id_arr.push_back(it_read_data.comm_id);
         }
         SetSyncReadHandler(id_arr);
       }
-      // Return error for this attempt
       return DxlError::SYNC_READ_FAIL;
     } else {
-      // If permanent, ignore failures and keep using fast sync read
       return comm_result;
     }
   }
-  // Use normal sync read
   DxlError comm_result = ProcessReadCommunication(port_handler_, period_ms, true, false);
   if (comm_result != DxlError::OK) {
     return comm_result;
   }
-  for (auto it_read_data : read_data_list_) {
+  for (const auto & it_read_data : read_data_list_) {
     uint8_t id = it_read_data.comm_id;
     uint16_t indirect_addr = indirect_info_read_[id].indirect_data_addr;
     ProcessReadData(
-      id,
-      indirect_addr,
-      it_read_data.id_arr,
-      indirect_info_read_[id].item_name,
-      indirect_info_read_[id].item_size,
-      it_read_data.item_data_ptr_vec,
+      it_read_data, indirect_addr,
       [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
         return group_sync_read_->getData(lambda_id, addr, size);
       });
@@ -1429,7 +1878,6 @@ DxlError Dynamixel::SetBulkReadItemAndHandler()
     if (it_read_data.item_addr.empty() || it_read_data.item_size.empty()) {
       continue;
     }
-    // Calculate min address and max end address
     uint16_t min_addr = it_read_data.item_addr[0];
     uint16_t max_end_addr = it_read_data.item_addr[0] + it_read_data.item_size[0];
     for (size_t item_index = 1; item_index < it_read_data.item_addr.size(); ++item_index) {
@@ -1439,13 +1887,11 @@ DxlError Dynamixel::SetBulkReadItemAndHandler()
       if (addr + size > max_end_addr) {max_end_addr = addr + size;}
     }
     uint8_t total_size = static_cast<uint8_t>(max_end_addr - min_addr);
-    // Concatenate all item names with '+'
     std::string group_item_names;
     for (size_t i = 0; i < it_read_data.item_name.size(); ++i) {
       group_item_names += it_read_data.item_name[i];
       if (i + 1 < it_read_data.item_name.size()) {group_item_names += " + ";}
     }
-    // Call AddDirectRead once per id
     if (AddDirectRead(
         it_read_data.comm_id,
         group_item_names,
@@ -1522,7 +1968,6 @@ DxlError Dynamixel::SetFastBulkReadHandler(std::vector<uint8_t> id_arr)
   uint8_t IN_SIZE = 0;
 
   for (auto it_id : id_arr) {
-    // Get the indirect addr.
     if (dxl_info_.GetDxlControlItem(
         it_id, it_id, "Indirect Data Read", IN_ADDR,
         IN_SIZE) == false)
@@ -1533,7 +1978,6 @@ DxlError Dynamixel::SetFastBulkReadHandler(std::vector<uint8_t> id_arr)
         "the dxl unincluding indirect address in control table are being used.\n");
       return DxlError::SET_BULK_READ_FAIL;
     }
-    // Set indirect addr.
     indirect_info_read_[it_id].indirect_data_addr = IN_ADDR;
 
     fprintf(
@@ -1547,7 +1991,7 @@ DxlError Dynamixel::SetFastBulkReadHandler(std::vector<uint8_t> id_arr)
     uint16_t ADDR = indirect_info_read_[ID].indirect_data_addr;
     uint8_t SIZE = indirect_info_read_[ID].size;
     auto addParamResult = group_fast_bulk_read_->addParam(ID, ADDR, SIZE);
-    if (addParamResult) {  // success
+    if (addParamResult) {
       fprintf(
         stderr, "[ID:%03d] Add BulkRead item : [Indirect Item Data][%d][%d]\n", ID, ADDR, SIZE);
     } else {
@@ -1561,7 +2005,6 @@ DxlError Dynamixel::SetFastBulkReadHandler(std::vector<uint8_t> id_arr)
 
 DxlError Dynamixel::SetBulkReadHandler(std::vector<uint8_t> id_arr)
 {
-  // Try to set up fast bulk read first
   if (use_fast_read_protocol_) {
     DxlError fast_result = SetFastBulkReadHandler(id_arr);
     if (fast_result == DxlError::OK) {
@@ -1569,6 +2012,8 @@ DxlError Dynamixel::SetBulkReadHandler(std::vector<uint8_t> id_arr)
       return DxlError::OK;
     } else {
       fprintf(stderr, "FastBulkRead handler failed, falling back to normal BulkRead.\n");
+      recordReadFallback(
+        diagnostics::GroupRead::FastBulkRead, diagnostics::FallbackReason::SetupFailed);
       use_fast_read_protocol_ = false;
     }
   }
@@ -1577,7 +2022,6 @@ DxlError Dynamixel::SetBulkReadHandler(std::vector<uint8_t> id_arr)
   uint8_t IN_SIZE = 0;
 
   for (auto it_id : id_arr) {
-    // Get the indirect addr.
     if (dxl_info_.GetDxlControlItem(
         it_id, it_id, "Indirect Data Read", IN_ADDR,
         IN_SIZE) == false)
@@ -1588,7 +2032,6 @@ DxlError Dynamixel::SetBulkReadHandler(std::vector<uint8_t> id_arr)
         "the dxl unincluding indirect address in control table are being used.\n");
       return DxlError::SET_BULK_READ_FAIL;
     }
-    // Set indirect addr.
     indirect_info_read_[it_id].indirect_data_addr = IN_ADDR;
 
     fprintf(
@@ -1602,7 +2045,7 @@ DxlError Dynamixel::SetBulkReadHandler(std::vector<uint8_t> id_arr)
     uint16_t ADDR = indirect_info_read_[ID].indirect_data_addr;
     uint8_t SIZE = indirect_info_read_[ID].size;
     auto addParamResult = group_bulk_read_->addParam(ID, ADDR, SIZE);
-    if (addParamResult) {  // success
+    if (addParamResult) {
       fprintf(
         stderr, "[ID:%03d] Add BulkRead item : [Indirect Item Data][%d][%d]\n", ID, ADDR, SIZE);
     } else {
@@ -1643,51 +2086,36 @@ DxlError Dynamixel::AddDirectRead(
 
 DxlError Dynamixel::GetDxlValueFromBulkRead(double period_ms)
 {
-  // Try fast bulk read for the first 10 attempts after startup/handler setup.
-  // If any of the first 10 attempts succeeds, use fast bulk read permanently.
-  // If all 10 attempts fail, permanently fallback to normal bulk read.
   if (use_fast_read_protocol_ && group_fast_bulk_read_ &&
     (fast_read_permanent_ || fast_read_fail_count_ < 10))
   {
     DxlError comm_result = ProcessReadCommunication(port_handler_, period_ms, false, true);
     if (comm_result == DxlError::OK) {
-      // Success, process data, and use fast bulk read permanently
       if (group_bulk_read_) {
         delete group_bulk_read_;
         group_bulk_read_ = nullptr;
       }
 
-      for (auto it_read_data : read_data_list_) {
+      for (const auto & it_read_data : read_data_list_) {
         uint8_t id = it_read_data.comm_id;
         uint16_t indirect_addr = indirect_info_read_[id].indirect_data_addr;
         if (CheckIndirectReadAvailable(id) != DxlError::OK) {
-          ProcessDirectReadData(
-            id,
-            it_read_data.item_addr,
-            it_read_data.item_name,
-            it_read_data.item_size,
-            it_read_data.item_data_ptr_vec,
+          ProcessReadData(
+            it_read_data, std::nullopt,
             [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
               return group_fast_bulk_read_->getData(lambda_id, addr, size);
             });
         } else {
           ProcessReadData(
-            id,
-            indirect_addr,
-            it_read_data.id_arr,
-            indirect_info_read_[id].item_name,
-            indirect_info_read_[id].item_size,
-            it_read_data.item_data_ptr_vec,
+            it_read_data, indirect_addr,
             [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
               return group_fast_bulk_read_->getData(lambda_id, addr, size);
             });
         }
       }
-      // Mark as permanently using fast bulk read after first success
       fast_read_permanent_ = true;
       return DxlError::OK;
     } else if (!fast_read_permanent_) {
-      // Only increment fail count and fallback if not yet permanent
       ++fast_read_fail_count_;
       fprintf(stderr, "FastBulkRead TxRx failed (attempt %d/10)\n", fast_read_fail_count_);
       if (fast_read_fail_count_ >= 10) {
@@ -1695,15 +2123,15 @@ DxlError Dynamixel::GetDxlValueFromBulkRead(double period_ms)
           delete group_fast_bulk_read_;
           group_fast_bulk_read_ = nullptr;
         }
-        // Permanently switch to normal bulk read
         fprintf(
           stderr,
           "FastBulkRead failed 10 times, switching to normal BulkRead permanently.\n");
+        recordReadFallback(
+          diagnostics::GroupRead::FastBulkRead, diagnostics::FallbackReason::TxRxRetryLimit);
         use_fast_read_protocol_ = false;
-        // Set up normal bulk read handler
         std::vector<uint8_t> indirect_id_arr;
 
-        for (auto it_read_data : read_data_list_) {
+        for (const auto & it_read_data : read_data_list_) {
           if (CheckIndirectReadAvailable(it_read_data.comm_id) == DxlError::OK) {
             indirect_id_arr.push_back(it_read_data.comm_id);
           }
@@ -1711,10 +2139,8 @@ DxlError Dynamixel::GetDxlValueFromBulkRead(double period_ms)
 
         SetBulkReadHandler(indirect_id_arr);
       }
-      // Return error for this attempt
       return DxlError::BULK_READ_FAIL;
     } else {
-      // If permanent, ignore failures and keep using fast bulk read
       return comm_result;
     }
   }
@@ -1723,27 +2149,18 @@ DxlError Dynamixel::GetDxlValueFromBulkRead(double period_ms)
     return comm_result;
   }
 
-  for (auto it_read_data : read_data_list_) {
+  for (const auto & it_read_data : read_data_list_) {
     uint8_t id = it_read_data.comm_id;
     uint16_t indirect_addr = indirect_info_read_[id].indirect_data_addr;
     if (CheckIndirectReadAvailable(id) != DxlError::OK) {
-      ProcessDirectReadData(
-        id,
-        it_read_data.item_addr,
-        it_read_data.item_name,
-        it_read_data.item_size,
-        it_read_data.item_data_ptr_vec,
+      ProcessReadData(
+        it_read_data, std::nullopt,
         [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
           return group_bulk_read_->getData(lambda_id, addr, size);
         });
     } else {
       ProcessReadData(
-        id,
-        indirect_addr,
-        it_read_data.id_arr,
-        indirect_info_read_[id].item_name,
-        indirect_info_read_[id].item_size,
-        it_read_data.item_data_ptr_vec,
+        it_read_data, indirect_addr,
         [this](uint8_t lambda_id, uint16_t addr, uint8_t size) {
           return group_bulk_read_->getData(lambda_id, addr, size);
         });
@@ -1760,7 +2177,6 @@ DxlError Dynamixel::ProcessReadCommunication(
 {
   int dxl_comm_result;
 
-  // Send packet
   if (is_sync) {
     if (is_fast && group_fast_sync_read_) {
       dxl_comm_result = group_fast_sync_read_->txPacket();
@@ -1769,6 +2185,7 @@ DxlError Dynamixel::ProcessReadCommunication(
     } else {
       return DxlError::SYNC_READ_FAIL;
     }
+    read_sdk_result_ = {true, dxl_comm_result};
     if (dxl_comm_result != COMM_SUCCESS) {
       fprintf(
         stderr, "%s Tx Fail [Dxl Size : %ld] [Error code : %d]\n",
@@ -1777,7 +2194,6 @@ DxlError Dynamixel::ProcessReadCommunication(
       return DxlError::SYNC_READ_FAIL;
     }
   } else {
-    // Bulk read
     if (is_fast && group_fast_bulk_read_) {
       dxl_comm_result = group_fast_bulk_read_->txPacket();
     } else if (group_bulk_read_) {
@@ -1785,6 +2201,7 @@ DxlError Dynamixel::ProcessReadCommunication(
     } else {
       return DxlError::BULK_READ_FAIL;
     }
+    read_sdk_result_ = {true, dxl_comm_result};
     if (dxl_comm_result != COMM_SUCCESS) {
       fprintf(
         stderr, "%s Tx Fail [Dxl Size : %ld] [Error code : %d]\n",
@@ -1794,12 +2211,14 @@ DxlError Dynamixel::ProcessReadCommunication(
     }
   }
 
-  // Set timeout if period_ms is specified
-  if (period_ms > 0) {
+  // A low-rate sensor can require a longer timeout than the controller period.
+  if (is_sync && configured_sync_read_rx_timeout_usec_ > 0) {
+    port_handler->setPacketTimeout(
+      static_cast<double>(configured_sync_read_rx_timeout_usec_) / 1000.0);
+  } else if (period_ms > 0) {
     port_handler->setPacketTimeout(period_ms);
   }
 
-  // Receive packet
   if (is_sync) {
     if (is_fast && group_fast_sync_read_) {
       dxl_comm_result = group_fast_sync_read_->rxPacket();
@@ -1808,6 +2227,7 @@ DxlError Dynamixel::ProcessReadCommunication(
     } else {
       return DxlError::SYNC_READ_FAIL;
     }
+    read_sdk_result_ = {true, dxl_comm_result};
     if (dxl_comm_result != COMM_SUCCESS) {
       fprintf(
         stderr, "%s Rx Fail [Dxl Size : %ld] [Error code : %d]\n",
@@ -1816,7 +2236,6 @@ DxlError Dynamixel::ProcessReadCommunication(
       return DxlError::SYNC_READ_FAIL;
     }
   } else {
-    // Bulk read
     if (is_fast && group_fast_bulk_read_) {
       dxl_comm_result = group_fast_bulk_read_->rxPacket();
     } else if (group_bulk_read_) {
@@ -1824,6 +2243,7 @@ DxlError Dynamixel::ProcessReadCommunication(
     } else {
       return DxlError::BULK_READ_FAIL;
     }
+    read_sdk_result_ = {true, dxl_comm_result};
     if (dxl_comm_result != COMM_SUCCESS) {
       fprintf(
         stderr, "%s Rx Fail [Dxl Size : %ld] [Error code : %d]\n",
@@ -1836,87 +2256,29 @@ DxlError Dynamixel::ProcessReadCommunication(
   return DxlError::OK;
 }
 
-DxlError Dynamixel::ProcessReadData(
-  uint8_t comm_id,
-  uint16_t indirect_addr,
-  const std::vector<uint8_t> & id_arr,
-  const std::vector<std::string> & item_names,
-  const std::vector<uint8_t> & item_sizes,
-  const std::vector<std::shared_ptr<double>> & data_ptrs,
-  std::function<uint32_t(uint8_t, uint16_t, uint8_t)> get_data_func)
+void Dynamixel::ProcessReadData(
+  const RWItemList & group, std::optional<uint16_t> indirect_addr,
+  const std::function<uint32_t(uint8_t, uint16_t, uint8_t)> & get_data)
 {
-  uint16_t current_addr = indirect_addr;
-
-  for (size_t item_index = 0; item_index < item_names.size(); item_index++) {
-    uint8_t ID = id_arr[item_index];
-    uint8_t size = item_sizes[item_index];
-    if (item_index > 0) {current_addr += item_sizes[item_index - 1];}
-
-    uint32_t dxl_getdata = get_data_func(comm_id, current_addr, size);
-
-    // Check if there is unit info for this item
-    double unit_value;
-    bool is_signed;
-    if (dxl_info_.GetDxlUnitValue(comm_id, ID, item_names[item_index], unit_value) &&
-      dxl_info_.GetDxlSignType(comm_id, ID, item_names[item_index], is_signed))
-    {
-      // Use unit info and sign type to properly convert the value
-      *data_ptrs[item_index] = ConvertValueWithUnitInfo(
-        comm_id, ID, item_names[item_index], dxl_getdata,
-        size, is_signed);
+  uint16_t cursor = indirect_addr.value_or(0);
+  for (size_t i = 0; i < group.item_name.size(); ++i) {
+    const auto size = group.item_size[i];
+    const auto address = indirect_addr ? cursor : group.item_addr[i];
+    const auto raw = get_data(group.comm_id, address, size);
+    cursor += size;
+    const auto id = indirect_addr ? group.id_arr[i] : group.comm_id;
+    const auto & name = group.item_name[i];
+    const auto conversion = id == group.id_arr[i] ? group.conversions[i] :
+      detail::RegisterConversion::resolve(dxl_info_, group.comm_id, id, name);
+    auto & value = *group.item_data_ptr_vec[i];
+    if (conversion.has_unit) {
+      value = conversion.decode(raw, {size});
+    } else if (name == "Present Position") {
+      value = dxl_info_.ConvertValueToRadian(group.comm_id, id, static_cast<int32_t>(raw));
     } else {
-      // Fallback to existing logic for compatibility
-      if (item_names[item_index] == "Present Position") {
-        *data_ptrs[item_index] = dxl_info_.ConvertValueToRadian(
-          comm_id,
-          ID,
-          static_cast<int32_t>(dxl_getdata));
-      } else {
-        *data_ptrs[item_index] = static_cast<double>(dxl_getdata);
-      }
+      value = static_cast<double>(raw);
     }
   }
-  return DxlError::OK;
-}
-
-DxlError Dynamixel::ProcessDirectReadData(
-  uint8_t comm_id,
-  const std::vector<uint16_t> & item_addrs,
-  const std::vector<std::string> & item_names,
-  const std::vector<uint8_t> & item_sizes,
-  const std::vector<std::shared_ptr<double>> & data_ptrs,
-  std::function<uint32_t(uint8_t, uint16_t, uint8_t)> get_data_func)
-{
-  for (size_t item_index = 0; item_index < item_addrs.size(); item_index++) {
-    uint8_t ID = comm_id;
-    uint16_t current_addr = item_addrs[item_index];
-    uint8_t size = item_sizes[item_index];
-
-    uint32_t dxl_getdata = get_data_func(comm_id, current_addr, size);
-
-    // Check if there is unit info for this item
-    double unit_value;
-    bool is_signed;
-    if (dxl_info_.GetDxlUnitValue(comm_id, ID, item_names[item_index], unit_value) &&
-      dxl_info_.GetDxlSignType(comm_id, ID, item_names[item_index], is_signed))
-    {
-      // Use unit info and sign type to properly convert the value
-      *data_ptrs[item_index] = ConvertValueWithUnitInfo(
-        comm_id, ID, item_names[item_index], dxl_getdata,
-        size, is_signed);
-    } else {
-      // Fallback to existing logic for compatibility
-      if (item_names[item_index] == "Present Position") {
-        *data_ptrs[item_index] = dxl_info_.ConvertValueToRadian(
-          comm_id,
-          ID,
-          static_cast<int32_t>(dxl_getdata));
-      } else {
-        *data_ptrs[item_index] = static_cast<double>(dxl_getdata);
-      }
-    }
-  }
-  return DxlError::OK;
 }
 
 void Dynamixel::ResetIndirectRead(std::vector<uint8_t> id_arr)
@@ -1951,7 +2313,6 @@ DxlError Dynamixel::AddIndirectRead(
   uint16_t item_addr,
   uint8_t item_size)
 {
-  // write address to indirect addr control item
   uint16_t INDIRECT_ADDR;
   uint8_t INDIRECT_SIZE;
   if (dxl_info_.GetDxlControlItem(
@@ -2036,7 +2397,6 @@ DxlError Dynamixel::SetSyncWriteHandler(std::vector<uint8_t> id_arr)
   uint8_t INDIRECT_SIZE;
 
   for (auto it_id : id_arr) {
-    // Get the indirect addr.
     if (dxl_info_.GetDxlControlItem(
         it_id, it_id, "Indirect Data Write", INDIRECT_ADDR,
         INDIRECT_SIZE) == false)
@@ -2047,7 +2407,6 @@ DxlError Dynamixel::SetSyncWriteHandler(std::vector<uint8_t> id_arr)
         "the dxl unincluding indirect address in control table are being used.\n");
       return DxlError::SET_SYNC_WRITE_FAIL;
     }
-    // Set indirect addr.
     indirect_info_write_[it_id].indirect_data_addr = INDIRECT_ADDR;
   }
   fprintf(
@@ -2055,58 +2414,134 @@ DxlError Dynamixel::SetSyncWriteHandler(std::vector<uint8_t> id_arr)
     "set sync write (indirect addr) : addr %d, size %d\n",
     INDIRECT_ADDR, indirect_info_write_[id_arr.at(0)].size);
 
+  delete group_sync_write_;
+  group_sync_write_ = nullptr;
   group_sync_write_ =
     new dynamixel::GroupSyncWrite(
     port_handler_, packet_handler_,
     INDIRECT_ADDR, indirect_info_write_[id_arr.at(0)].size);
 
+  if (use_optimized_sync_read_protocol_) {
+    DxlError optimized_result = SetOptimizedSyncReadHandler(id_arr);
+    if (optimized_result != DxlError::OK) {
+      fprintf(
+        stderr,
+        "OptimizedSyncRead handler failed, keeping FastSyncRead/SyncRead path.\n");
+    }
+  }
+
   return DxlError::OK;
 }
+
+DxlError Dynamixel::SetDxlValueToOptimizedSyncReadWrite()
+{
+  if (!group_optimized_sync_read_) {
+    return DxlError::SYNC_WRITE_FAIL;
+  }
+
+  std::array<uint8_t, UINT8_MAX> buffer{};
+  for (const auto & group : write_data_list_) {
+    const auto layout = indirect_info_write_.find(group.comm_id);
+    if (layout == indirect_info_write_.end() ||
+      !PackGroupWrite(group, layout->second, false, buffer.data()) ||
+      !group_optimized_sync_read_->changeParam(group.comm_id, buffer.data()))
+    {
+      fprintf(stderr, "[ID:%03d] OptimizedSyncRead changeParam failed\n", group.comm_id);
+      optimized_sync_read_rx_pending_ = false;
+      return DxlError::SYNC_WRITE_FAIL;
+    }
+  }
+
+  // A busy port does not consume a retry. Repack the latest command when it becomes available.
+  if (optimized_port_recovery_.withholdWrite(port_handler_->is_using_)) {
+    return DxlError::OPTIMIZED_NO_TRANSFER;
+  }
+
+  const auto tx_start_time = std::chrono::steady_clock::now();
+  if (optimized_sync_read_cycle_reference_valid_) {
+    const double rx_to_tx_usec = std::chrono::duration<double, std::micro>(
+      tx_start_time - optimized_sync_read_last_rx_start_time_).count();
+    if (rx_to_tx_usec >= 0.0) {
+      UpdateOptimizedSyncReadCycleTiming(optimized_sync_read_rx_to_rx_usec_, rx_to_tx_usec);
+    }
+  }
+  const uint32_t sent_return_delay_usec = optimized_sync_read_return_delay_usec_;
+  if (timestamp_bridge_) {
+    if (timing_diagnostics_) {
+      // Sample both clocks together to convert socket timestamps to steady time.
+      request_stamp_steady_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    request_realtime_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+  int dxl_comm_result = group_optimized_sync_read_->txReadAfterWrite(sent_return_delay_usec);
+  write_sdk_result_ = {true, dxl_comm_result};
+  if (dxl_comm_result != COMM_SUCCESS) {
+    fprintf(stderr, "%s\n", packet_handler_->getTxRxResult(dxl_comm_result));
+    optimized_sync_read_rx_pending_ = false;
+    optimized_sync_read_tx_time_valid_ = false;
+    return DxlError::SYNC_WRITE_FAIL;
+  }
+
+  optimized_sync_read_last_tx_time_ = tx_start_time;
+  optimized_sync_read_last_return_delay_usec_ = sent_return_delay_usec;
+  optimized_sync_read_tx_time_valid_ = true;
+  optimized_sync_read_rx_pending_ = true;
+  return DxlError::OK;
+}
+
 DxlError Dynamixel::SetDxlValueToSyncWrite()
 {
-  for (auto it_write_data : write_data_list_) {
-    uint8_t comm_id = it_write_data.comm_id;
-    uint8_t param_write_value[kMaxWriteSize]{};
-    uint8_t added_byte = 0;
-
-    for (uint16_t item_index = 0; item_index < indirect_info_write_[comm_id].cnt; item_index++) {
-      double data = *it_write_data.item_data_ptr_vec.at(item_index);
-      uint8_t ID = it_write_data.id_arr.at(item_index);
-      std::string item_name = indirect_info_write_[comm_id].item_name.at(item_index);
-      uint8_t size = indirect_info_write_[comm_id].item_size.at(item_index);
-
-      // Check if there is unit info for this item
-      double unit_value;
-      bool is_signed;
-      if (dxl_info_.GetDxlUnitValue(comm_id, ID, item_name, unit_value) &&
-        dxl_info_.GetDxlSignType(comm_id, ID, item_name, is_signed))
-      {
-        // Use unit info and sign type to properly convert the value
-        uint32_t raw_value = ConvertUnitValueToRawValue(
-          comm_id, ID, item_name, data, size,
-          is_signed);
-        WriteValueToBuffer(param_write_value, added_byte, raw_value, size);
-      } else {
-        // Fallback to existing logic for compatibility
-        if (item_name == "Goal Position") {
-          int32_t goal_position = dxl_info_.ConvertRadianToValue(comm_id, ID, data);
-          WriteValueToBuffer(
-            param_write_value, added_byte, static_cast<uint32_t>(goal_position),
-            4);
-        } else {
-          WriteValueToBuffer(param_write_value, added_byte, static_cast<uint32_t>(data), size);
-        }
-      }
-      added_byte += size;
+  if (use_optimized_sync_read_protocol_ && group_optimized_sync_read_) {
+    // Leave the pending reply for read() before sending another write.
+    if (optimized_sync_read_rx_pending_) {
+      return DxlError::OPTIMIZED_NO_TRANSFER;
+    }
+    DxlError optimized_result = SetDxlValueToOptimizedSyncReadWrite();
+    if (optimized_result == DxlError::OK || optimized_result == DxlError::OPTIMIZED_NO_TRANSFER ||
+      optimized_port_recovery_.waitingToRetry())
+    {
+      return optimized_result;
     }
 
-    if (group_sync_write_->addParam(comm_id, param_write_value) != true) {
-      fprintf(stderr, "[ID:%03d] groupSyncWrite addparam failed\n", comm_id);
+    // Packing errors do not count as a second bus failure during recovery.
+    const bool permanent = optimized_sync_read_permanent_;
+    const bool second_failure = write_sdk_result_.valid &&
+      optimized_port_recovery_.awaitingRecovery();
+    if (!permanent) {
+      ++optimized_sync_read_fail_count_;
+      fprintf(
+        stderr,
+        "OptimizedSyncRead Tx failed (attempt %d/10).\n",
+        optimized_sync_read_fail_count_);
+      if (optimized_sync_read_fail_count_ >= 10) {
+        fprintf(
+          stderr,
+          "OptimizedSyncRead Tx failed 10 times, switching to FastSyncRead/SyncRead path.\n");
+        DisableOptimizedSyncRead(diagnostics::FallbackReason::TxRetryLimit);
+      }
+    }
+    if (write_sdk_result_.valid && write_sdk_result_.result == COMM_TX_FAIL) {
+      optimized_port_recovery_.failure(diagnostics::HoldCause::Tx, write_sdk_result_.result);
+    }
+    if (permanent || second_failure) {return optimized_result;}
+  }
+
+  std::array<uint8_t, UINT8_MAX> buffer{};
+  for (const auto & group : write_data_list_) {
+    const auto & layout = indirect_info_write_.at(group.comm_id);
+    if (!PackGroupWrite(group, layout, false, buffer.data()) ||
+      !group_sync_write_->addParam(group.comm_id, buffer.data()))
+    {
+      group_sync_write_->clearParam();
+      fprintf(stderr, "[ID:%03d] groupSyncWrite addparam failed\n", group.comm_id);
       return DxlError::SYNC_WRITE_FAIL;
     }
   }
 
   int dxl_comm_result = group_sync_write_->txPacket();
+  write_sdk_result_ = {true, dxl_comm_result};
   group_sync_write_->clearParam();
 
   if (dxl_comm_result != COMM_SUCCESS) {
@@ -2124,6 +2559,8 @@ DxlError Dynamixel::SetBulkWriteItemAndHandler()
     id_arr.push_back(it_write_data.comm_id);
   }
 
+  delete group_bulk_write_;
+  group_bulk_write_ = nullptr;
   group_bulk_write_ = new dynamixel::GroupBulkWrite(port_handler_, packet_handler_);
 
   std::vector<uint8_t> indirect_id_arr;
@@ -2144,12 +2581,10 @@ DxlError Dynamixel::SetBulkWriteItemAndHandler()
 
   ResetDirectWrite(direct_id_arr);
 
-  // Handle direct writes
   for (auto it_write_data : direct_write_data_list) {
     if (it_write_data.item_addr.empty() || it_write_data.item_size.empty()) {
       continue;
     }
-    // Calculate min address and max end address
     uint16_t min_addr = it_write_data.item_addr[0];
     uint16_t max_end_addr = it_write_data.item_addr[0] + it_write_data.item_size[0];
     for (size_t item_index = 1; item_index < it_write_data.item_addr.size(); ++item_index) {
@@ -2160,7 +2595,6 @@ DxlError Dynamixel::SetBulkWriteItemAndHandler()
     }
     uint8_t total_size = static_cast<uint8_t>(max_end_addr - min_addr);
 
-    // Check for gaps between items
     std::vector<std::pair<uint16_t, uint16_t>> addr_ranges;
     for (size_t item_index = 0; item_index < it_write_data.item_addr.size(); ++item_index) {
       addr_ranges.push_back(
@@ -2180,7 +2614,6 @@ DxlError Dynamixel::SetBulkWriteItemAndHandler()
       }
     }
 
-    // Store direct write info
     direct_info_write_[it_write_data.comm_id].indirect_data_addr = min_addr;
     direct_info_write_[it_write_data.comm_id].size = total_size;
     direct_info_write_[it_write_data.comm_id].cnt =
@@ -2194,7 +2627,6 @@ DxlError Dynamixel::SetBulkWriteItemAndHandler()
       min_addr, total_size);
   }
 
-  // Handle indirect writes
   {
     std::vector<std::pair<uint8_t, uint8_t>> pairs;
     for (auto cid : indirect_id_arr) {
@@ -2240,7 +2672,6 @@ DxlError Dynamixel::SetBulkWriteHandler(std::vector<uint8_t> id_arr)
   uint8_t IN_SIZE = 0;
 
   for (auto it_id : id_arr) {
-    // Get the indirect addr.
     if (dxl_info_.GetDxlControlItem(
         it_id, it_id, "Indirect Data Write", IN_ADDR,
         IN_SIZE) == false)
@@ -2251,7 +2682,6 @@ DxlError Dynamixel::SetBulkWriteHandler(std::vector<uint8_t> id_arr)
         "the dxl unincluding indirect address in control table are being used.\n");
       return DxlError::SET_BULK_WRITE_FAIL;
     }
-    // Set indirect addr.
     indirect_info_write_[it_id].indirect_data_addr = IN_ADDR;
 
     fprintf(
@@ -2265,99 +2695,23 @@ DxlError Dynamixel::SetBulkWriteHandler(std::vector<uint8_t> id_arr)
 
 DxlError Dynamixel::SetDxlValueToBulkWrite()
 {
-  for (auto it_write_data : write_data_list_) {
-    uint8_t comm_id = it_write_data.comm_id;
-    uint8_t param_write_value[kMaxWriteSize]{};
-    uint8_t added_byte = 0;
-
-    // Check if this is a direct write
-    if (direct_info_write_.find(comm_id) != direct_info_write_.end()) {
-      for (uint16_t item_index = 0; item_index < direct_info_write_[comm_id].cnt; item_index++) {
-        double data = *it_write_data.item_data_ptr_vec.at(item_index);
-        uint8_t ID = comm_id;
-        std::string item_name = direct_info_write_[comm_id].item_name.at(item_index);
-        uint8_t size = direct_info_write_[comm_id].item_size.at(item_index);
-
-        // Check if there is unit info for this item
-        double unit_value;
-        bool is_signed;
-        if (dxl_info_.GetDxlUnitValue(comm_id, ID, item_name, unit_value) &&
-          dxl_info_.GetDxlSignType(comm_id, ID, item_name, is_signed))
-        {
-          // Use unit info and sign type to properly convert the value
-          uint32_t raw_value = ConvertUnitValueToRawValue(
-            comm_id, ID, item_name, data, size,
-            is_signed);
-          WriteValueToBuffer(param_write_value, added_byte, raw_value, size);
-        } else {
-          // Fallback to existing logic for compatibility
-          if (item_name == "Goal Position") {
-            int32_t goal_position = dxl_info_.ConvertRadianToValue(comm_id, ID, data);
-            WriteValueToBuffer(
-              param_write_value, added_byte, static_cast<uint32_t>(goal_position),
-              4);
-          } else {
-            WriteValueToBuffer(param_write_value, added_byte, static_cast<uint32_t>(data), size);
-          }
-        }
-        added_byte += size;
-      }
-
-      if (group_bulk_write_->addParam(
-          comm_id,
-          direct_info_write_[comm_id].indirect_data_addr,
-          direct_info_write_[comm_id].size,
-          param_write_value) != true)
-      {
-        fprintf(stderr, "[ID:%03d] groupBulkWrite addparam failed\n", comm_id);
-        return DxlError::BULK_WRITE_FAIL;
-      }
-    } else {
-      // Handle indirect write
-      for (uint16_t item_index = 0; item_index < indirect_info_write_[comm_id].cnt; item_index++) {
-        double data = *it_write_data.item_data_ptr_vec.at(item_index);
-        uint8_t ID = it_write_data.id_arr.at(item_index);
-        std::string item_name = indirect_info_write_[comm_id].item_name.at(item_index);
-        uint8_t size = indirect_info_write_[comm_id].item_size.at(item_index);
-
-        // Check if there is unit info for this item
-        double unit_value;
-        bool is_signed;
-        if (dxl_info_.GetDxlUnitValue(comm_id, ID, item_name, unit_value) &&
-          dxl_info_.GetDxlSignType(comm_id, ID, item_name, is_signed))
-        {
-          // Use unit info and sign type to properly convert the value
-          uint32_t raw_value = ConvertUnitValueToRawValue(
-            comm_id, ID, item_name, data, size,
-            is_signed);
-          WriteValueToBuffer(param_write_value, added_byte, raw_value, size);
-        } else {
-          // Fallback to existing logic for compatibility
-          if (item_name == "Goal Position") {
-            int32_t goal_position = dxl_info_.ConvertRadianToValue(comm_id, ID, data);
-            WriteValueToBuffer(
-              param_write_value, added_byte, static_cast<uint32_t>(goal_position),
-              4);
-          } else {
-            WriteValueToBuffer(param_write_value, added_byte, static_cast<uint32_t>(data), size);
-          }
-        }
-        added_byte += size;
-      }
-
-      if (group_bulk_write_->addParam(
-          comm_id,
-          indirect_info_write_[comm_id].indirect_data_addr,
-          indirect_info_write_[comm_id].size,
-          param_write_value) != true)
-      {
-        fprintf(stderr, "[ID:%03d] groupBulkWrite addparam failed\n", comm_id);
-        return DxlError::BULK_WRITE_FAIL;
-      }
+  std::array<uint8_t, UINT8_MAX> buffer{};
+  for (const auto & group : write_data_list_) {
+    const auto it = direct_info_write_.find(group.comm_id);
+    const bool direct = it != direct_info_write_.end();
+    const auto & layout = direct ? it->second : indirect_info_write_.at(group.comm_id);
+    if (!PackGroupWrite(group, layout, direct, buffer.data()) ||
+      !group_bulk_write_->addParam(
+        group.comm_id, layout.indirect_data_addr, layout.size, buffer.data()))
+    {
+      group_bulk_write_->clearParam();
+      fprintf(stderr, "[ID:%03d] groupBulkWrite addparam failed\n", group.comm_id);
+      return DxlError::BULK_WRITE_FAIL;
     }
   }
 
   int dxl_comm_result = group_bulk_write_->txPacket();
+  write_sdk_result_ = {true, dxl_comm_result};
   group_bulk_write_->clearParam();
 
   if (dxl_comm_result != COMM_SUCCESS) {
@@ -2387,7 +2741,6 @@ DxlError Dynamixel::AddIndirectWrite(
   uint16_t item_addr,
   uint8_t item_size)
 {
-  // write address to indirect addr control item
   uint16_t INDIRECT_ADDR;
   uint8_t INDIRECT_SIZE;
   dxl_info_.GetDxlControlItem(id, id, "Indirect Address Write", INDIRECT_ADDR, INDIRECT_SIZE);
@@ -2424,88 +2777,34 @@ void Dynamixel::ResetDirectWrite(std::vector<uint8_t> id_arr)
   }
 }
 
-double Dynamixel::ConvertValueWithUnitInfo(
-  uint8_t comm_id, uint8_t id, std::string item_name, uint32_t raw_value,
-  uint8_t size, bool is_signed)
+// The SDK copies each group payload, so the buffer can be reused for the next device.
+bool Dynamixel::PackGroupWrite(
+  const RWItemList & group, const IndirectInfo & layout, bool direct, uint8_t * buffer)
 {
-  if (size == 1) {
-    if (is_signed) {
-      int8_t signed_value = static_cast<int8_t>(raw_value);
-      return dxl_info_.ConvertValueToUnit<int8_t>(comm_id, id, item_name, signed_value);
-    } else {
-      uint8_t unsigned_value = static_cast<uint8_t>(raw_value);
-      return dxl_info_.ConvertValueToUnit<uint8_t>(comm_id, id, item_name, unsigned_value);
+  if (layout.cnt != group.item_name.size()) {return false;}
+  size_t offset = 0;
+  for (size_t i = 0; i < layout.cnt; ++i) {
+    const auto size = group.item_size[i];
+    if ((size != 1 && size != 2 && size != 4) || offset + size > layout.size) {
+      return false;
     }
-  } else if (size == 2) {
-    if (is_signed) {
-      int16_t signed_value = static_cast<int16_t>(raw_value);
-      return dxl_info_.ConvertValueToUnit<int16_t>(comm_id, id, item_name, signed_value);
+    const auto id = direct ? group.comm_id : group.id_arr[i];
+    const auto & name = group.item_name[i];
+    const auto conversion = id == group.id_arr[i] ? group.conversions[i] :
+      detail::RegisterConversion::resolve(dxl_info_, group.comm_id, id, name);
+    const double value = *group.item_data_ptr_vec[i];
+    uint32_t raw;
+    if (conversion.has_unit) {
+      raw = conversion.encode(value, {size});
+    } else if (name == "Goal Position") {
+      raw = static_cast<uint32_t>(dxl_info_.ConvertRadianToValue(group.comm_id, id, value));
     } else {
-      uint16_t unsigned_value = static_cast<uint16_t>(raw_value);
-      return dxl_info_.ConvertValueToUnit<uint16_t>(comm_id, id, item_name, unsigned_value);
+      raw = static_cast<uint32_t>(value);
     }
-  } else if (size == 4) {
-    if (is_signed) {
-      int32_t signed_value = static_cast<int32_t>(raw_value);
-      return dxl_info_.ConvertValueToUnit<int32_t>(comm_id, id, item_name, signed_value);
-    } else {
-      uint32_t unsigned_value = static_cast<uint32_t>(raw_value);
-      return dxl_info_.ConvertValueToUnit<uint32_t>(comm_id, id, item_name, unsigned_value);
-    }
+    WriteValueToBuffer(buffer, static_cast<uint8_t>(offset), raw, size);
+    offset += size;
   }
-
-  // Throw error for unknown sizes
-  std::string error_msg = "Unknown data size " + std::to_string(size) +
-    " for item '" + item_name + "' in ID " + std::to_string(id);
-  throw std::runtime_error(error_msg);
-}
-
-uint32_t Dynamixel::ConvertUnitValueToRawValue(
-  uint8_t comm_id, uint8_t id, std::string item_name, double unit_value,
-  uint8_t size, bool is_signed)
-{
-  if (size == 1) {
-    if (is_signed) {
-      int8_t signed_value = dxl_info_.ConvertUnitToValue<int8_t>(
-        comm_id, id, item_name,
-        unit_value);
-      return static_cast<uint32_t>(signed_value);
-    } else {
-      uint8_t unsigned_value = dxl_info_.ConvertUnitToValue<uint8_t>(
-        comm_id, id, item_name,
-        unit_value);
-      return static_cast<uint32_t>(unsigned_value);
-    }
-  } else if (size == 2) {
-    if (is_signed) {
-      int16_t signed_value = dxl_info_.ConvertUnitToValue<int16_t>(
-        comm_id, id, item_name,
-        unit_value);
-      return static_cast<uint32_t>(signed_value);
-    } else {
-      uint16_t unsigned_value = dxl_info_.ConvertUnitToValue<uint16_t>(
-        comm_id, id, item_name,
-        unit_value);
-      return static_cast<uint32_t>(unsigned_value);
-    }
-  } else if (size == 4) {
-    if (is_signed) {
-      int32_t signed_value = dxl_info_.ConvertUnitToValue<int32_t>(
-        comm_id, id, item_name,
-        unit_value);
-      return static_cast<uint32_t>(signed_value);
-    } else {
-      uint32_t unsigned_value = dxl_info_.ConvertUnitToValue<uint32_t>(
-        comm_id, id, item_name,
-        unit_value);
-      return unsigned_value;
-    }
-  }
-
-  // Throw error for unknown sizes
-  std::string error_msg = "Unknown data size " + std::to_string(size) +
-    " for item '" + item_name + "' in ID " + std::to_string(id);
-  throw std::runtime_error(error_msg);
+  return offset == layout.size;
 }
 
 void Dynamixel::WriteValueToBuffer(uint8_t * buffer, uint8_t offset, uint32_t value, uint8_t size)

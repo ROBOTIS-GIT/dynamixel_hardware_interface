@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -60,13 +61,11 @@ class DynamixelInfo
 private:
   using DxlModelList = std::map<uint16_t, std::string>;
   DxlModelList dxl_model_list_;
+  std::vector<std::string> model_directories_;
+  std::map<uint16_t, std::string> model_directories_by_number_;
 
-  std::string dxl_model_file_dir;
-
-  // Firmware version-aware model file selection
   std::string SelectModelFileByFirmwareVersion(
-    const std::string & base_model_name,
-    uint8_t firmware_version);
+    const std::filesystem::path & model_path, uint8_t firmware_version);
   uint8_t ExtractFirmwareVersionFromFilename(const std::string & filename);
 
 public:
@@ -77,6 +76,7 @@ public:
   ~DynamixelInfo() {}
 
   void SetDxlModelFolderPath(const char * path);
+  void AddDxlModelFolderPath(const std::string & path);
   void InitDxlModelInfo();
 
   void ReadDxlModelFile(uint8_t comm_id, uint8_t id, uint16_t model_num);
@@ -88,15 +88,21 @@ public:
 
   bool GetDxlUnitValue(uint8_t comm_id, uint8_t id, std::string data_name, double & unit_value);
   bool GetDxlSignType(uint8_t comm_id, uint8_t id, std::string data_name, bool & is_signed);
+  struct DeviceAddress {uint8_t comm_id; uint8_t id;};
+  const DxlInfo * FindDevice(DeviceAddress address) const noexcept;
+  bool GetDxlUnitAndSign(
+    uint8_t comm_id, uint8_t id, const std::string & data_name,
+    double & unit_value, bool & is_signed) const;
   bool GetDxlOffsetValue(uint8_t comm_id, uint8_t id, std::string data_name, double & offset_value);
 
   template<typename T>
-  double ConvertValueToUnit(uint8_t comm_id, uint8_t id, std::string data_name, T value);
+  double ConvertValueToUnit(
+    uint8_t comm_id, uint8_t id, const std::string & data_name, T value);
 
   template<typename T>
-  T ConvertUnitToValue(uint8_t comm_id, uint8_t id, std::string data_name, double unit_value);
+  T ConvertUnitToValue(
+    uint8_t comm_id, uint8_t id, const std::string & data_name, double unit_value);
 
-  // Helper method for internal use
   double GetUnitMultiplier(uint8_t comm_id, uint8_t id, std::string data_name);
 
   int32_t ConvertRadianToValue(uint8_t comm_id, uint8_t id, double radian);
@@ -105,10 +111,9 @@ public:
   std::string GetModelName(uint16_t model_number) const;
 };
 
-// Template implementations
 template<typename T>
 double DynamixelInfo::ConvertValueToUnit(
-  uint8_t comm_id, uint8_t id, std::string data_name,
+  uint8_t comm_id, uint8_t id, const std::string & data_name,
   T value)
 {
   auto & info = dxl_info_by_comm_[comm_id][id];
@@ -126,7 +131,7 @@ double DynamixelInfo::ConvertValueToUnit(
 
 template<typename T>
 T DynamixelInfo::ConvertUnitToValue(
-  uint8_t comm_id, uint8_t id, std::string data_name,
+  uint8_t comm_id, uint8_t id, const std::string & data_name,
   double unit_value)
 {
   auto & info = dxl_info_by_comm_[comm_id][id];

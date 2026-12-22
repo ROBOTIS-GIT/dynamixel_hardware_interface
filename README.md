@@ -2,12 +2,12 @@
 
 ## **1. Introduction**
 
-ROS 2 package providing a hardware interface for controlling [Dynamixel](https://www.dynamixel.com/) motors via the [ros2_control framework](https://github.com/ros-controls/ros2_control). This repository includes the **dynamixel_hardware_interface plugin** for seamless integration with ROS 2 control, along with the [dynamixel_interfaces](https://github.com/ROBOTIS-GIT/dynamixel_interfaces) package containing custom message definitions used by the interface
-
+This [ros2_control](https://github.com/ros-controls/ros2_control) plugin controls [DYNAMIXEL](https://www.dynamixel.com/) motors.
+See the [DHI 2.0 migration notes](#migration-to-dhi-20) before upgrading.
 
 ## 2. **Prerequisites**
 
-This package currently supports ROS 2 Humble, Jazzy, Rolling. Ensure that ROS 2 is properly installed.
+DHI 2.0 supports ROS 2 Jazzy only and requires DYNAMIXEL SDK 5.0.0 or later.
 
 - Hardware Requirements:
 
@@ -18,28 +18,18 @@ This package currently supports ROS 2 Humble, Jazzy, Rolling. Ensure that ROS 2 
 
 ## **3. Installation**
 
-1. Clone the repository into your ROS workspace:
+Source ROS 2 Jazzy and run these commands from the workspace root.
+Skip `vcs import` if your workspace already contains a compatible SDK.
 
-   ```bash
-   cd ~/${WORKSPACE}/src
-   git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/DynamixelSDK.git
-   git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_hardware_interface.git
-   git clone -b ${ROS_DISTRO} https://github.com/ROBOTIS-GIT/dynamixel_interfaces.git
-   ```
+```bash
+dhi_dir=src/dynamixel_hardware_interface
+vcs import src < "$dhi_dir/dynamixel_hardware_interface_ci.repos"
+rosdep install --from-paths src --ignore-src -y
+colcon build --packages-up-to dynamixel_hardware_interface
+source install/setup.bash
+```
 
-2. Build the package:
-
-   ```bash
-   cd ~/${WORKSPACE}
-   colcon build
-   ```
-
-3. Source your workspace:
-
-   ```bash
-   source ~/${WORKSPACE}/install/setup.bash
-   ```
-
+Use `dynamixel_model_paths` to load additional model directories.
 
 ## 4. Currently Used Packages
 
@@ -61,11 +51,17 @@ To effectively use the **Dynamixel Hardware Interface** in a ROS 2 control syste
 
 These parameters define how the interface communicates with the Dynamixel motors:
 
-- **`port_name`**: Serial port for communication.
+- **`port_name`** accepts a serial device path or a DYNAMIXEL HUB bridge URI.
 
 - **`baud_rate`**: Communication baud rate.
 
 - **`error_timeout_ms`**: Timeout for communication errors (in milliseconds).
+- **DYNAMIXEL HUB** accepts `dynamixel-hub-tcp:<IPv4>:<port>` or `dynamixel-hub-udp:<IPv4>:<port>`.
+  `dynamixel-hub:` selects TCP. Set `dynamixel_hub_service_id` for baud rate verification.
+- **`busy_poll_us`** sets the Linux UDP busy-poll time in microseconds (default `50`, `0` disables it).
+
+Optimized Sync Read requires compatible firmware and indirect data layouts.
+Enable `optimized_read_only` only for sensors without joints or command interfaces.
 
 #### **2. Hardware Configuration**
 
@@ -178,58 +174,21 @@ Address   Size    Data Name
 
 These settings can be defined within the GPIO configuration or dynamically updated through commands based on the control table schema.
 
-This professional explanation highlights the flexibility and precision of the Dynamixel hardware interface, empowering developers to fully utilize their motor's capabilities within a structured framework. For further details, refer to the [official Dynamixel e-Manual](https://emanual.robotis.com/docs/en/dxl/x/xm430-w350/#control-table-of-eeprom-area).
-
+See the [DYNAMIXEL e-Manual](https://emanual.robotis.com/docs/en/dxl/x/xm430-w350/#control-table-of-eeprom-area) for the device control table.
 
 ## **6. Usage**
 
-Ensure the parameters are configured correctly in your `ros2_control` YAML file or XML launch file.
+### Migration to DHI 2.0
 
-- Example Parameter Configuration
+Rebuild C++ clients. DHI 2.0 ignores the old topic and service name parameters.
 
-  ```xml
-  <ros2_control>
-      <param name="dynamixel_state_pub_msg_name">dynamixel_hardware_interface/dxl_state</param>
-      <param name="get_dynamixel_data_srv_name">dynamixel_hardware_interface/get_dxl_data</param>
-      <param name="set_dynamixel_data_srv_name">dynamixel_hardware_interface/set_dxl_data</param>
-      <param name="reboot_dxl_srv_name">dynamixel_hardware_interface/reboot_dxl</param>
-      <param name="set_dxl_torque_srv_name">dynamixel_hardware_interface/set_dxl_torque</param>
-  </ros2_control>
-  ```
+| Removed endpoint | Migration |
+| --- | --- |
+| `dxl_state` | Use state interfaces. Watchdogs must check for fresh bus responses. |
+| `set_dxl_data` | Use GPIO command interfaces for cyclic outputs such as LEDs. |
+| `get_dxl_data`, `reboot_dxl`, `set_dxl_torque` | Run maintenance operations outside the control loop with exclusive access to the port. |
 
-#### Topic and Service Descriptions
-
-##### 1. **dynamixel_state_pub_msg_name**
-
-- **Description**: Defines the topic name for publishing **the Dynamixel state.**
-
-- **Default Value**: `dynamixel_hardware_interface/dxl_state`
-
-
-##### 2. **get_dynamixel_data_srv_name**
-
-- **Description**: Specifies the service name for retrieving Dynamixel data.
-
-- **Default Value**: `dynamixel_hardware_interface/get_dxl_data`
-
-##### 3. **set_dynamixel_data_srv_name**
-
-- **Description**: Specifies the service name for setting Dynamixel data.
-
-- **Default Value**: `dynamixel_hardware_interface/set_dxl_data`
-
-##### 4. **reboot_dxl_srv_name**
-
-- **Description**: Specifies the service name for rebooting Dynamixel motors.
-
-- **Default Value**: `dynamixel_hardware_interface/reboot_dxl`
-
-##### 5. **set_dxl_torque_srv_name**
-
-- **Description**: Specifies the service name for enabling or disabling torque on Dynamixel motors.
-
-- **Default Value**: `dynamixel_hardware_interface/set_dxl_torque`
-
+Keep the legacy AI Worker manager on DHI 1.x until its LED, torque and watchdog clients are migrated.
 
 ## **7. Contributing**
 

@@ -16,12 +16,7 @@
 #
 # Author: Woojin Wie
 
-"""
-Parse a Dynamixel XML configuration and generate a generic model file.
-
-This script reads a Dynamixel XML configuration file and outputs
-a corresponding model file, using a generic approach (no hardcoded categories).
-"""
+"""Convert a DYNAMIXEL XML control table to a model file."""
 
 import os
 import sys
@@ -29,37 +24,21 @@ import xml.etree.ElementTree as ET
 
 
 def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
-    """
-    Parse XML file and generate model file using a generic approach.
-
-    Parameters
-    ----------
-    xml_file_path : str
-        Path to the XML file that will be parsed.
-    output_file_path : str
-        Path where the generated model file will be saved.
-
-    """
+    """Write visible control items in address order."""
     try:
-        # Parse XML file
         tree = ET.parse(xml_file_path)
         root = tree.getroot()
 
-        # Extract device information
         device_name = root.get('Name', 'Unknown')
         model_number = root.get('ModelNumber', '0')
 
         print(f'Processing device: {device_name} (Model: {model_number})')
 
-        # Collect all items
         items = []
 
-        # Process ControlItems section
         control_items = root.find('ControlItems')
         if control_items is not None:
-            # Process direct Item elements (not in categories)
             for item in control_items.findall('Item'):
-                # Skip hidden items
                 if item.get('Hidden', '0') == '1':
                     continue
 
@@ -67,7 +46,6 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
                 length = item.get('Length', '1')
                 name = item.get('Name', 'Unknown')
 
-                # Convert address to integer for sorting
                 try:
                     addr_int = int(address)
                     items.append((addr_int, int(length), name))
@@ -75,13 +53,10 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
                     print(f'Warning: Invalid address "{address}" for item "{name}"')
                     continue
 
-            # Process Category elements
             for category in control_items.findall('Category'):
                 category_name = category.get('Name', 'Unknown')
 
-                # Process items within this category
                 for item in category.findall('Item'):
-                    # Skip hidden items
                     if item.get('Hidden', '0') == '1':
                         continue
 
@@ -94,8 +69,7 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
                         try:
                             start, end = map(int, continue_range.split('~'))
 
-                            # Special handling for Indirect Address and Data
-                            # (only include first entry)
+                            # Only the first indirect entry is needed.
                             if category_name in ['Indirect Address', 'Indirect Data']:
                                 if start == 1:
                                     try:
@@ -107,24 +81,17 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
                                               f'for item "{item_name}"')
                                         continue
                             else:
-                                # Generic handling for all other categories
                                 for i in range(start, end + 1):
                                     try:
-                                        # Calculate the correct address for this entry
                                         base_addr = int(address)
-                                        # For Continue entries, increment address by (i-1) * length
                                         if i > 1:
                                             addr_int = base_addr + (i - 1) * int(length)
                                         else:
                                             addr_int = base_addr
 
-                                        # Generate item name using
-                                        # category name + template replacement
                                         if name_template == '{0}':
-                                            # If template is just {0}, use category name + number
                                             item_name = f'{category_name} {i}'
                                         else:
-                                            # Otherwise use template replacement
                                             item_name = name_template.replace('{0}', str(i))
                                         items.append((addr_int, int(length), item_name))
                                     except ValueError:
@@ -138,7 +105,6 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
                             )
                             continue
                     else:
-                        # Single item
                         try:
                             addr_int = int(address)
                             items.append((addr_int, int(length), name_template))
@@ -148,31 +114,30 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
                             )
                             continue
 
-        # Add special entries that are in the reference but not in XML
-        special_entries = [
-            (122, 2, 'Indirect Address Read'),
-            (634, 1, 'Indirect Data Read'),
-            (452, 2, 'Indirect Address Write'),
-            (799, 1, 'Indirect Data Write')
-        ]
+        if control_items is not None and (
+            control_items.find('Category[@Name="Indirect Address"]') is not None
+            or control_items.find('Category[@Name="Indirect Data"]') is not None
+        ):
+            special_entries = [
+                (122, 2, 'Indirect Address Read'),
+                (634, 1, 'Indirect Data Read'),
+                (452, 2, 'Indirect Address Write'),
+                (799, 1, 'Indirect Data Write')
+            ]
 
-        for addr, size, name in special_entries:
-            items.append((addr, size, name))
+            for addr, size, name in special_entries:
+                items.append((addr, size, name))
 
-        # Remove duplicates while preserving order (based on address and name)
         unique_items = []
         seen = set()
         for item in items:
-            # Use a tuple of (address, name) to identify unique items
             item_identifier = (item[0], item[2])
             if item_identifier not in seen:
                 unique_items.append(item)
                 seen.add(item_identifier)
 
-        # Sort items by address
         unique_items.sort(key=lambda x: x[0])
 
-        # Write to output file
         with open(output_file_path, 'w') as f:
             f.write('[control table]\n')
             f.write('Address\tSize\tData Name\n')
@@ -194,15 +159,13 @@ def parse_xml_to_model(xml_file_path: str, output_file_path: str) -> None:
 
 
 def main() -> None:
-    """Handle command-line arguments and run the XML-to-model parsing."""
-    # Default paths
+    """Convert one XML file or generate the default models."""
     default_xml_file = 'HX5-D20-RL.xml'
     default_model_files = [
         '../param/dxl_model/hx5_d20_rl.model',
         '../param/dxl_model/hx5_d20_rr.model'
     ]
 
-    # Use command line arguments if provided, otherwise use defaults
     if len(sys.argv) == 3:
         xml_file = sys.argv[1]
         model_file = sys.argv[2]
@@ -211,14 +174,11 @@ def main() -> None:
         print(f'Using default input: {xml_file}')
         print(f'Using default outputs: {default_model_files}')
 
-        # Process each default model file
         for model_file in default_model_files:
-            # Create output directory if it doesn't exist
             output_dir = os.path.dirname(model_file)
             if output_dir and not os.path.exists(output_dir):
                 os.makedirs(output_dir)
 
-            # Parse XML and generate model file
             parse_xml_to_model(xml_file, model_file)
         return
     else:
@@ -228,17 +188,14 @@ def main() -> None:
         print(f'  Outputs: {default_model_files}')
         sys.exit(1)
 
-    # Check if input file exists
     if not os.path.exists(xml_file):
         print(f'Error: Input file "{xml_file}" does not exist')
         sys.exit(1)
 
-    # Create output directory if it doesn't exist
     output_dir = os.path.dirname(model_file)
     if output_dir and not os.path.exists(output_dir):
         os.makedirs(output_dir)
 
-    # Parse XML and generate model file
     parse_xml_to_model(xml_file, model_file)
 
 
