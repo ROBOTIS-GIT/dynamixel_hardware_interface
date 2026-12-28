@@ -1469,7 +1469,10 @@ void DynamixelHardware::get_dxl_data_srv_callback(
   const std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Request> request,
   std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Response> response)
 {
+  // Invoked synchronously on the read() thread via rclcpp::spin_some().
   if (!dxl_comm_ || dxl_status_ == REBOOTING) {
+    RCLCPP_WARN_STREAM(
+      logger_, "get_dxl_data_srv_callback rejected: hardware interface unavailable");
     response->result = false;
     return;
   }
@@ -1478,11 +1481,13 @@ void DynamixelHardware::get_dxl_data_srv_callback(
   std::string name = request->item_name;
   uint32_t data = 0;
 
-  if (dxl_comm_->ReadItem(id, id, name, data) != DxlError::OK) {
+  // Use a single attempt to bound latency on the real-time read() thread.
+  DxlError err = dxl_comm_->ReadItem(id, id, name, data, 1);
+  if (err != DxlError::OK) {
     RCLCPP_ERROR_STREAM(
       logger_,
       "get_dxl_data_srv_callback ReadItem failed (id=" << static_cast<int>(id) <<
-        ", item=" << name << ")");
+        ", item=" << name << "): " << Dynamixel::DxlErrorToString(err));
     response->result = false;
     return;
   }

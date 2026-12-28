@@ -816,7 +816,8 @@ DxlError Dynamixel::WriteItemBuf()
   return DxlError::OK;
 }
 
-DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name, uint32_t & data)
+DxlError Dynamixel::ReadItem(
+  uint8_t comm_id, uint8_t id, std::string item_name, uint32_t & data, int max_retries)
 {
   uint16_t ITEM_ADDR;
   uint8_t ITEM_SIZE;
@@ -828,7 +829,8 @@ DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name,
     return DxlError::CANNOT_FIND_CONTROL_ITEM;
   }
 
-  for (int i = 0; i < MAX_COMM_RETRIES; i++) {
+  const int retries = (max_retries > 0) ? max_retries : 1;
+  for (int i = 0; i < retries; i++) {
     int dxl_comm_result = COMM_TX_FAIL;
     uint8_t dxl_error = 0;
 
@@ -860,8 +862,8 @@ DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name,
         comm_id,
         packet_handler_->getTxRxResult(dxl_comm_result),
         i + 1,
-        MAX_COMM_RETRIES);
-      if (i == MAX_COMM_RETRIES - 1) {
+        retries);
+      if (i == retries - 1) {
         return DxlError::ITEM_READ_FAIL;
       }
     } else if (dxl_error != 0) {
@@ -882,8 +884,8 @@ DxlError Dynamixel::ReadItem(uint8_t comm_id, uint8_t id, std::string item_name,
         comm_id,
         packet_handler_->getRxPacketError(dxl_error),
         i + 1,
-        MAX_COMM_RETRIES);
-      if (i == MAX_COMM_RETRIES - 1) {
+        retries);
+      if (i == retries - 1) {
         return DxlError::ITEM_READ_FAIL;
       }
     } else {

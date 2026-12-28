@@ -275,7 +275,9 @@ public:
   DxlError WriteItemBuf();
 
   // DXL Item Read
-  DxlError ReadItem(uint8_t comm_id, uint8_t id, std::string item_name, uint32_t & data);
+  DxlError ReadItem(
+    uint8_t comm_id, uint8_t id, std::string item_name, uint32_t & data,
+    int max_retries = MAX_COMM_RETRIES);
   DxlError InsertReadItemBuf(uint8_t id, std::string item_name);
   DxlError ReadItemBuf();
   bool CheckReadItemBuf(uint8_t id, std::string item_name);
