@@ -1469,31 +1469,25 @@ void DynamixelHardware::get_dxl_data_srv_callback(
   const std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Request> request,
   std::shared_ptr<dynamixel_interfaces::srv::GetDataFromDxl::Response> response)
 {
-  uint8_t id = static_cast<uint8_t>(request->id);
-  std::string name = request->item_name;
-
-  if (dxl_comm_->InsertReadItemBuf(id, name) != DxlError::OK) {
-    RCLCPP_ERROR_STREAM(logger_, "get_dxl_data_srv_callback InsertReadItemBuf");
-
+  if (!dxl_comm_ || dxl_status_ == REBOOTING) {
     response->result = false;
     return;
   }
-  double timeout_sec = request->timeout_sec;
-  if (timeout_sec == 0.0) {
-    timeout_sec = 1.0;
-  }
-  rclcpp::Time t_start = rclcpp::Clock().now();
-  while (dxl_comm_->CheckReadItemBuf(id, name) == false) {
-    if ((rclcpp::Clock().now() - t_start).seconds() > timeout_sec) {
-      RCLCPP_ERROR_STREAM(
-        logger_,
-        "get_dxl_data_srv_callback Timeout : " << (rclcpp::Clock().now() - t_start).seconds() );
-      response->result = false;
-      return;
-    }
+
+  uint8_t id = static_cast<uint8_t>(request->id);
+  std::string name = request->item_name;
+  uint32_t data = 0;
+
+  if (dxl_comm_->ReadItem(id, id, name, data) != DxlError::OK) {
+    RCLCPP_ERROR_STREAM(
+      logger_,
+      "get_dxl_data_srv_callback ReadItem failed (id=" << static_cast<int>(id) <<
+        ", item=" << name << ")");
+    response->result = false;
+    return;
   }
 
-  response->item_data = dxl_comm_->GetReadItemDataBuf(id, name);
+  response->item_data = data;
   response->result = true;
 }
 
